@@ -16,9 +16,9 @@ const database = "den_matchmaker_phase3";
 const awsRegion = "aws-us-east-1";
 const api = "https://console.neon.tech/api/v2/projects/" + projectId;
 const ref = "refs/heads/feature/request-to-squad-up-phase-3";
-const ingress = "phase3preflightingress";
-const worker = "phase3preflightmaintenance";
-const scheduleName = "phase3-preflight-synthetic";
+const ingress = "phase3ingress";
+const worker = "phase3maintenance";
+const scheduleName = "phase3preflight";
 const source = "matchmaker/requests/neon-hosted-runtime.mjs";
 const a = "100000000000000001";
 const b = "100000000000000002";
@@ -210,6 +210,7 @@ try {
   if (process.env.GITHUB_ACTIONS !== "true" ||
       process.env.GITHUB_REPOSITORY !== "fierclioness/lioness-den-squad-finder" ||
       process.env.GITHUB_REF !== ref || !process.env.NEON_API_KEY) fail("Unexpected execution context");
+  if (![ingress, worker].every(slug => /^[a-z0-9]{1,20}$/.test(slug))) fail("Invalid Neon function slug");
   credential = process.env.NEON_API_KEY;
   step = "exact Neon configuration and quota bounds";
   const [{project}, {endpoints}, {databases}] = await Promise.all([
