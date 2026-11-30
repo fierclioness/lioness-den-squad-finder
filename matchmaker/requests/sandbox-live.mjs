@@ -1,4 +1,4 @@
-import {generateKeyPairSync,sign} from "node:crypto";
+import {constants,createHash,generateKeyPairSync,publicEncrypt,sign} from "node:crypto";
 import {once} from "node:events";
 import {setTimeout as delay} from "node:timers/promises";
 import pg from "pg";
@@ -78,10 +78,17 @@ try{
   phase="Discord member retrieval";
   const members=await guild.members.fetch({time:15000});
   phase="exact two-account roster";
+  const configuredIds=process.env.PHASE3_TEST_ACCOUNT_IDS;
+  const memberUsers=[...members.values()].map(member=>member.user);
+  // One-time enrollment verifies the user-confirmed handle and stops before registering commands.
+  const enrollmentTester=configuredIds?null:memberUsers.find(user=>
+    user.bot===false&&user.id!==app.owner.id&&
+    createHash("sha256").update(user.username.toLowerCase()).digest("hex")==="234fda7cedf60030b8a3d0c59ea5fae9b87f4f37f3dc8c6a87a7b2174bb44697");
+  const approvedIds=configuredIds?configuredIds.split(","):[app.owner.id,enrollmentTester?.id];
   let accounts;
   try{
     accounts=verifySandboxGuild({
-      guilds,members:[...members.values()].map(m=>m.user),appId:app.id,appOwnerId:app.owner.id
+      guilds,members:memberUsers,appId:app.id,appOwnerId:app.owner.id,approvedIds
     });
   }catch(error){
     console.error(error.message);
@@ -103,6 +110,29 @@ try{
     if(options.length!==1||!everyoneCan(options[0],PermissionFlagsBits.ViewChannel,PermissionFlagsBits.Connect))
       throw Error("Each of the three test voice rooms must be available to both testers");
     requestRoomLinks[name]="https://discord.com/channels/"+accounts.guildId+"/"+options[0].id;
+  }
+
+  if(!configuredIds){
+    const encryptedIds=publicEncrypt({
+      key:`-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAwgyvdybnQnwBJOJgtBvT
+23g1mYF7F315JBb+6pOYm1tQYyY4rcN6YTi+T487CWfKn0a8k7R+jObTA/nJ2nsn
+wwjXQYg6lnxfc6BMAe2KEHGmhYmT5ufH02JRq0BEY4pUICSLWcH5QSNNL/VykPFp
+9oFXaxl4bfn1VBL3DVtzyOEJ2JbJoPPcOU98TJ43Q3tofkqmrY/YGlz79jID98QS
+bpvEXzY27m7BZ0b4sd2KBJmiyZ7ipjydXXm2bvC6KNcikZ/ZmDEWyUGmsEqEFPYH
+4MFCcWVHNf7mN698VOxChKEFq4OJicuCjZxqSoF9UuBXZJvz3DbmGoafgFHRy+Dp
+8SN74FQOgKyJSePcH2kHjuTev5vRtHhPrDp6bEJGNWMkxCCOIbrY9HU3IUFPRYmE
+ABxv/fJQ6gS2uMeYbr76hzsIYqG4utLYoCyKJou6vltic+mpCy53ubc8yeLBNioe
+4WjAAe8f9zbWxcPimb4oCtDxjMnj1CTkm+3kAvgPHn3VAgMBAAE=
+-----END PUBLIC KEY-----`,
+      oaepHash:"sha256",
+      padding:constants.RSA_PKCS1_OAEP_PADDING
+    },Buffer.from(approvedIds.join(","))).toString("hex");
+    console.log("PASS: dedicated sandbox, two authorized accounts, text and three voice permissions.");
+    console.log("PHASE3_ENCRYPTED_ROSTER:"+encryptedIds);
+    await client.destroy();
+    await pool.end();
+    process.exit(0);
   }
 
   phase="guild-scoped command registration";

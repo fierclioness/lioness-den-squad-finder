@@ -72,4 +72,5 @@ jobs:
       - name: Verify the two Discord accounts and open the private test session
         env:
           PHASE3_BOT_TOKEN: ${{ secrets.PHASE3_BOT_TOKEN }}
+          PHASE3_TEST_ACCOUNT_IDS: ${{ secrets.PHASE3_TEST_ACCOUNT_IDS }}
         run: node matchmaker/requests/sandbox-live.mjs

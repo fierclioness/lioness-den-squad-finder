@@ -25,10 +25,13 @@ export function requireSandboxGuild(guilds) {
   return guild;
 }
 
-export function verifySandboxGuild({guilds,members,appId,appOwnerId}) {
+export function verifySandboxGuild({guilds,members,appId,appOwnerId,approvedIds}) {
   const guild=requireSandboxGuild(guilds);
   if(appId!==SANDBOX_APP_ID||!exactId(appOwnerId))
     throw Error("The private app identity or app owner could not be verified.");
+  const [approvedOwnerId,approvedTesterId]=approvedIds??[];
+  if(approvedIds?.length!==2||!exactId(approvedOwnerId)||!exactId(approvedTesterId)||approvedOwnerId===approvedTesterId)
+    throw Error("Exactly two distinct approved Discord account IDs are required.");
   if(!Array.isArray(members)||members.length!==3||members.some(m=>!exactId(m?.id)))
     throw Error("The sandbox must contain only the bot and the two authorized test accounts.");
   const bots=members.filter(m=>m.bot===true);
@@ -36,10 +39,10 @@ export function verifySandboxGuild({guilds,members,appId,appOwnerId}) {
   if(bots.length!==1||bots[0].id!==appId||accounts.length!==2)
     throw Error("The two testers must be distinct human-controlled Discord accounts.");
   // Discord confirms ownership by stable account ID even if the owner changes their handle.
-  const owner=accounts.find(m=>m.id===appOwnerId&&m.id===guild.ownerId);
-  const tester=accounts.find(m=>m.username?.toLowerCase()==="ctrlaltdefeat"&&m.id!==guild.ownerId);
-  if(!owner)throw Error("The Discord app owner and sandbox owner are not the same human account.");
-  if(!tester)throw Error("The second human account's Discord username did not match CtrlAltDefeat.");
+  const owner=accounts.find(m=>m.id===approvedOwnerId&&m.id===appOwnerId&&m.id===guild.ownerId);
+  const tester=accounts.find(m=>m.id===approvedTesterId);
+  if(!owner)throw Error("The approved owner must own both the private app and sandbox.");
+  if(!tester)throw Error("The approved second account ID is missing from the sandbox.");
   return {guildId:guild.id,ownerId:owner.id,testerId:tester.id,accountIds:new Set([owner.id,tester.id])};
 }
 
