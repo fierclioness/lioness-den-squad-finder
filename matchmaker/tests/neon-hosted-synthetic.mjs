@@ -221,6 +221,26 @@ async function waitForCycle(prior, minimumRemoved = 0) {
   fail("Native schedule did not complete within the bounded observation window");
 }
 
+async function waitForIngressRevision(root, revision, expectedStatus) {
+  for (let attempt = 0; attempt < 16; attempt++) {
+    let response;
+    try {
+      response = await fetch(invokeUrl(root, "/interactions"), {
+        method:"POST", body:"{}", redirect:"error", signal:AbortSignal.timeout(4000)
+      });
+    } catch {
+      await delay(1500);
+      continue;
+    }
+    const actualRevision = response.headers.get("x-phase3-synthetic-revision");
+    if (actualRevision === revision && response.status === expectedStatus) return;
+    if (actualRevision === revision && ![502, 503, 504].includes(response.status))
+      fail("The active ingress revision returned unexpected HTTP " + response.status);
+    await delay(1500);
+  }
+  fail("The expected ingress revision did not return HTTP " + expectedStatus + " within the bounded check");
+}
+
 async function auditClosedEnvironment() {
   step = "confirming both isolated functions and the native schedule are paused";
   const scheduleReceipt = neon(["triggers", "list"]);
@@ -359,7 +379,12 @@ try {
     const ingressEnv = {...dbEnv("phase3_ingress"), PHASE3_FUNCTION: "ingress", PHASE3_TEST_PUBLIC_KEY: publicKey,
       PHASE3_SYNTHETIC_REVISION: revision,
       PHASE3_ALLOCATED_AT: allocated, PHASE3_OPENS_AT: start, PHASE3_INGRESS_ENABLED: "true"};
-    rollbackIngress = () => deploy(ingress, {...ingressEnv, PHASE3_INGRESS_ENABLED: "false"});
+    const closedRevision = randomBytes(12).toString("hex");
+    rollbackIngress = async () => {
+      const closed = deploy(ingress, {...ingressEnv, PHASE3_INGRESS_ENABLED: "false",
+        PHASE3_SYNTHETIC_REVISION: closedRevision});
+      await waitForIngressRevision(closed, closedRevision, 503);
+    };
     try {
       const root = deploy(ingress, ingressEnv);
       console.log("PASS: signed synthetic Function deployment receipt matched the isolated branch.");
@@ -381,17 +406,7 @@ try {
         console.log("PASS: the Phase 3 database was suspended before the first signed request to the new revision.");
       } else {
         step = "waiting for the active Neon revision to reject unsigned traffic";
-        let ready = false;
-        for (let attempt = 0; attempt < 12; attempt++) {
-          const probeResponse = await fetch(invokeUrl(root, "/interactions"), {
-            method: "POST", body: "{}", redirect: "error", signal: AbortSignal.timeout(4000)
-          });
-          if (probeResponse.status === 401 && probeResponse.headers.get("x-phase3-synthetic-revision") === revision) { ready = true; break; }
-          if (![401, 502, 503, 504].includes(probeResponse.status))
-            fail("Readiness probe returned unexpected HTTP " + probeResponse.status);
-          await delay(1500);
-        }
-        if (!ready) fail("Active Neon revision did not become ready within the bounded check");
+        await waitForIngressRevision(root, revision, 401);
       }
       step = "hosted private reply and interaction deadline";
       const interactionId = syntheticInteractionId();
@@ -428,11 +443,7 @@ try {
       if (coldOnly) console.log("PASS: the confirmed cold-database signed response met the three-second deadline.");
       if (coldOnly) {
         step = "cold test rollback";
-        const disabled = rollbackIngress();
-        const receipt = await fetch(invokeUrl(disabled, "/interactions"), {
-          ...signedPacket(keys, a, syntheticInteractionId()), signal: AbortSignal.timeout(5000)
-        });
-        if (receipt.status !== 503) fail("Cold test rollback did not close ingress");
+        await rollbackIngress();
         console.log("PASS: cold test ingress disabled after the sample.");
         rollbackIngress = null;
       } else {
@@ -453,9 +464,8 @@ try {
         if (unsigned.status !== 401) fail("Hosted unsigned response had HTTP " + unsigned.status);
         console.log("PASS: hosted outsider and unsigned requests were denied.");
         if (ingressOnly) {
-          const disabled = rollbackIngress();
-          const receipt = await fetch(invokeUrl(disabled, "/interactions"), {method:"POST", body:"{}", signal:AbortSignal.timeout(5000)});
-          if (receipt.status !== 503) fail("Focused ingress rollback did not return HTTP 503");
+          step = "focused ingress rollback and revision verification";
+          await rollbackIngress();
           console.log("PASS: synthetic ingress rollback closed the test endpoint.");
           rollbackIngress = null;
         }
@@ -464,7 +474,10 @@ try {
       failed = true;
       console.error("Phase 3 problem during " + step + ".");
       if (error instanceof PreflightFailure) console.error(error.message + ".");
-      if (rollbackIngress) { rollbackIngress(); rollbackIngress = null; }
+      if (rollbackIngress) {
+        try { await rollbackIngress(); rollbackIngress = null; }
+        catch { console.error("Waiting for final ingress shutdown confirmation."); }
+      }
     }
   
     if (!coldOnly && !ingressOnly) {
@@ -508,11 +521,7 @@ try {
     
       step = "verifying the isolated ingress pause";
       neon(["triggers","update",triggerId,"--enabled","false"]);
-      const paused = deploy(ingress, {...ingressEnv, PHASE3_INGRESS_ENABLED: "false"});
-      const unavailable = await fetch(invokeUrl(paused, "/interactions"), {
-        ...signedPacket(keys, a, syntheticInteractionId()), signal: AbortSignal.timeout(5000)
-      });
-      if (unavailable.status !== 503) fail("The paused ingress did not return HTTP 503");
+      if (rollbackIngress) await rollbackIngress();
       console.log("PASS: synthetic ingress was disabled before restarting the scheduled worker.");
       rollbackIngress = null;
       step = "scheduled restart and departure recovery";
@@ -550,7 +559,7 @@ try {
     } catch { failed = true; console.error("Synthetic schedule disable was not confirmed. The hard runtime cutoff still applies."); }
   }
   if (rollbackIngress) {
-    try { rollbackIngress(); }
+    try { await rollbackIngress(); }
     catch { failed = true; console.error("Ingress disable was not confirmed. The hard runtime cutoff still applies."); }
   }
   if (control) {
