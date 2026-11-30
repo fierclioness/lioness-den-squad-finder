@@ -58,7 +58,7 @@ if (phase === "maintenance") {
       await query(`insert into matchmaker_internal.phase3_preflight_runs(singleton, last_ok, cycles, removed)
         values(true, clock_timestamp(), 1, $1)
         on conflict(singleton) do update set last_ok=excluded.last_ok,
-          cycles=phase3_preflight_runs.cycles+1, removed=excluded.removed`, [result.members.removed]);
+          cycles=phase3_preflight_runs.cycles+1, removed=phase3_preflight_runs.removed+excluded.removed`, [result.members.removed]);
       console.log("phase3 synthetic maintenance completed");
     }
   });

@@ -201,10 +201,10 @@ function signedPacket(keys, actor, interactionId, type = 2) {
     "x-signature-ed25519": sign(null, Buffer.from(timestamp + body), keys.privateKey).toString("hex")}};
 }
 
-async function waitForCycle(prior) {
+async function waitForCycle(prior, minimumRemoved = 0) {
   for (let attempt = 0; attempt < 50; attempt++) {
     const { rows: [status] } = await control.query("select cycles,removed from matchmaker_internal.phase3_preflight_runs");
-    if (status?.cycles > prior) return status;
+    if (status?.cycles > prior && status.removed >= minimumRemoved) return status;
     await delay(3000);
   }
   fail("Native schedule did not complete within the bounded observation window");
@@ -290,6 +290,19 @@ try {
   try {
     const root = deploy(ingress, ingressEnv);
     console.log("PASS: signed synthetic Function deployment receipt matched the isolated branch.");
+    step = "waiting for the active Neon revision to reject unsigned traffic";
+    let ready = false;
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const probeResponse = await fetch(invokeUrl(root, "/interactions"), {
+        method: "POST", body: "{}", redirect: "error", signal: AbortSignal.timeout(4000)
+      });
+      if (probeResponse.status === 401) { ready = true; break; }
+      if (![502, 503, 504].includes(probeResponse.status))
+        fail("Readiness probe returned unexpected HTTP " + probeResponse.status);
+      await delay(1500);
+    }
+    if (!ready) fail("Active Neon revision did not become ready within the bounded check");
+    step = "hosted private reply and interaction deadline";
     const interactionId = syntheticInteractionId();
     const began = performance.now();
     const response = await fetch(invokeUrl(root, "/interactions"), {
@@ -354,7 +367,7 @@ try {
   const maintenance = deploy(worker, {...workerEnv, PHASE3_TRIGGER_ID: triggerId});
   const unauthenticated = await fetch(invokeUrl(maintenance, "/schedule"), {method: "POST", body:"{}",
     signal: AbortSignal.timeout(4000)});
-  assert.equal(unauthenticated.status, 401);
+  if (unauthenticated.status !== 401) fail("The hosted schedule route did not reject unsigned traffic");
 
   await control.query("delete from matchmaker_requests.requests where sender=$1 and recipient=$2", [a,b]);
   const { rows: initial } = await control.query(`insert into matchmaker_requests.requests
@@ -371,19 +384,21 @@ try {
   assert.deepEqual(retained.map(row => row.id), [initial[1].id]);
   console.log("PASS: native schedule purged the expired connection and preserved the in-window connection.");
 
+  step = "verifying the isolated ingress pause";
   neon(["triggers","update",triggerId,"--enabled","false"]);
   const paused = deploy(ingress, {...ingressEnv, PHASE3_INGRESS_ENABLED: "false"});
   const unavailable = await fetch(invokeUrl(paused, "/interactions"), {
     ...signedPacket(keys, a, syntheticInteractionId()), signal: AbortSignal.timeout(5000)
   });
-  assert.equal(unavailable.status, 503);
+  if (unavailable.status !== 503) fail("The paused ingress did not return HTTP 503");
+  console.log("PASS: synthetic ingress was disabled before restarting the scheduled worker.");
   rollbackIngress = null;
+  step = "scheduled restart and departure recovery";
   deploy(worker, {...workerEnv, PHASE3_TRIGGER_ID: triggerId, PHASE3_SIMULATE_DEPARTURE: "true"});
   neon(["triggers","update",triggerId,"--enabled","true"]);
-  const next = await waitForCycle(first.cycles);
-  assert.equal(next.removed, 1);
+  await waitForCycle(first.cycles, first.removed + 1);
   const remaining = await control.query("select 1 from matchmaker_requests.requests where sender=$1 and recipient=$2", [a,b]);
-  assert.equal(remaining.rowCount, 0);
+  if (remaining.rowCount !== 0) fail("Simulated departure records remained visible");
   console.log("PASS: signed ingress was paused while the redeployed worker recovered and cleaned up a simulated departure.");
 } catch (error) {
   failed = true;
