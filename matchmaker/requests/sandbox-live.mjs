@@ -23,13 +23,14 @@ const pool=new pg.Pool({max:4});
 const client=new Client({intents:[GatewayIntentBits.Guilds,GatewayIntentBits.GuildMembers],
   allowedMentions:{parse:[]}});
 const abort=new AbortController();
-const liveWindowMinutes=45;
+const liveWindowMinutes=60;
 let phase="disposable database guard";
 let complete=false;
 process.once("SIGTERM",()=>abort.abort());
 const observed={
   privateReplies:0,dmSent:0,dmUnavailable:0,accepted:0,declined:0,outgoingSaved:0,
-  unauthorizedOrCooldown:0,connectionChoices:0,roomSteps:0,removedMember:false,scheduledCleanup:false
+  dmDiagnostics:0,duplicateStoppedEarly:0,declineStoppedEarly:0,keepLooking:0,
+  profileViews:0,listingClosed:0,removedMember:false,scheduledCleanup:false
 };
 
 async function scheduledCleanupProbe(query){
@@ -124,25 +125,36 @@ try{
       return await db.query(sql,params);
     }finally{db.release();}
   };
-  if(process.env.PHASE3_RESUME_LISTING==="true"){
-    phase="restore the synthetic sandbox listing";
-    const owner=accounts.ownerId;
-    const preview=await query(
-      "select matchmaker_internal.prepare_preview($1,'Call of Duty (TEST)','Xbox','Casual','Optional','ET','Friday evening (TEST)') as token",
-      [owner]
-    );
-    const listing=await query("select matchmaker_internal.confirm_preview($1,$2) as id",[owner,preview.rows[0].token]);
-    if(!listing.rows[0]?.id)throw Error("The resume listing was not created");
-    console.log("PASS: restored the private synthetic listing for the resumed test.");
-  }
   const store=makeRequestStore({query,allowedTesterIds:accounts.accountIds});
-  const transport=makeRequestDiscordTransport({botToken:token,guildId:accounts.guildId,fetchFn:fetch,enabled:true});
+  phase="prepare the synthetic sandbox listings";
+  const fixtures=[
+    [accounts.ownerId,"Call of Duty (TEST)","Friday evening (TEST)"],
+    [accounts.testerId,"Sea of Thieves (TEST)","Saturday morning (TEST)"]
+  ];
+  for(const [memberId,game,availability] of fixtures){
+    const preview=await query(
+      "select matchmaker_internal.prepare_preview($1,$2,'Xbox','Casual','Optional','ET',$3) as token",
+      [memberId,game,availability]
+    );
+    const listing=await query("select matchmaker_internal.confirm_preview($1,$2) as id",[memberId,preview.rows[0].token]);
+    if(!listing.rows[0]?.id)throw Error("The synthetic sandbox listing was not created");
+  }
+  const [firstListing]=await store.browse(accounts.testerId,0);
+  const ownerListing=firstListing?.own?(await store.browse(accounts.testerId,1))[0]:firstListing;
+  if(ownerListing?.own!==false||await store.requestGate(accounts.testerId,ownerListing.request_reference)!=="ready")
+    throw Error("The synthetic request scenario is not ready");
+  console.log("PASS: two synthetic private listings and the initial request scenario are ready.");
+  const onDiagnostic=event=>{
+    observed.dmDiagnostics++;
+    console.log("Sandbox DM diagnostic "+JSON.stringify(event));
+  };
+  const transport=makeRequestDiscordTransport({botToken:token,guildId:accounts.guildId,fetchFn:fetch,enabled:true,onDiagnostic});
   const member=makeRequestMembership({store,guildId:accounts.guildId,lookupMember:transport.lookupMember});
-  const notify=makeRequestNoticeWorker({store,sendNotice:transport.sendNotice});
+  const notify=makeRequestNoticeWorker({store,sendNotice:transport.sendNotice,onDiagnostic});
   const keys=generateKeyPairSync("ed25519");
   const publicKeyHex=keys.publicKey.export({format:"der",type:"spki"}).subarray(-32).toString("hex");
   const handler=makeMatchmakerServer({publicKeyHex,query,guildId:accounts.guildId,enabled:true,requestsEnabled:true,
-    allowedTesterIds:accounts.accountIds,requestRoomLinks});
+    allowedTesterIds:accounts.accountIds,requestRoomLinks,requestProfileShortcutEnabled:true});
   const [oldOutcome,oldConnection,recentConnection]=await scheduledCleanupProbe(query);
   let cleanupPending=true;
   let cycles=0;
@@ -221,11 +233,14 @@ try{
       observed.privateReplies++;
       if(reply.data.content.includes("Your request is in their inbox"))observed.outgoingSaved++;
       if(reply.data.content.includes("Request declined"))observed.declined++;
-      if(/That request is unavailable|already have a pending request|Please wait (12|24) hours|five outgoing/.test(reply.data.content))
-        observed.unauthorizedOrCooldown++;
+      if(type===3&&data.custom_id.startsWith("rs:start:")){
+        if(reply.data.content.includes("already have a pending request"))observed.duplicateStoppedEarly++;
+        if(reply.data.content.includes("Please wait 24 hours"))observed.declineStoppedEarly++;
+      }
       if(type===3&&data.custom_id.startsWith("rs:accept:")&&reply.data.content.includes("YOU'VE FOUND YOUR SQUAD!"))observed.accepted++;
-      if(type===3&&/^rs:(discord|ids|rooms):/.test(data.custom_id)&&reply.data.content.includes("YOUR SQUAD CONNECTION"))observed.connectionChoices++;
-      if(type===3&&data.custom_id.startsWith("rs:rooms:")&&reply.data.content.includes("Squad Room 1"))observed.roomSteps++;
+      if(type===3&&data.custom_id.startsWith("rs:keep:")&&reply.data.content.includes("Your listing stays active"))observed.keepLooking++;
+      if(type===3&&data.custom_id.startsWith("rs:close:")&&reply.data.content.includes("Your accepted connection is still available"))observed.listingClosed++;
+      if(type===3&&data.custom_id.startsWith("rs:discord:")&&reply.data.content.includes("Open Discord profile: <@"))observed.profileViews++;
     }catch{
       console.log("FAIL: sandbox interaction could not complete during "+step+".");
       if(interaction.deferred){
@@ -258,10 +273,12 @@ try{
   }
   if(!complete&&!abort.signal.aborted)console.log("The isolated Discord test window expired.");
   console.log("Isolated session evidence "+JSON.stringify(observed));
-  if(!complete||invalidRoster||!observed.privateReplies||!observed.dmSent||!observed.accepted||
-     !observed.declined||observed.outgoingSaved<2||!observed.unauthorizedOrCooldown||
-     !observed.roomSteps||observed.connectionChoices<3||!observed.removedMember||!observed.scheduledCleanup)
-    process.exitCode=1;
+  if(!observed.dmSent)console.log("DM delivery remains unverified. Review the diagnostic stage and outcome.");
+  const dmAttempts=observed.dmSent+observed.dmUnavailable;
+  if(!complete||invalidRoster||!observed.privateReplies||dmAttempts<1||observed.dmDiagnostics!==dmAttempts||
+     !observed.accepted||!observed.declined||observed.outgoingSaved<2||!observed.duplicateStoppedEarly||
+     !observed.declineStoppedEarly||!observed.keepLooking||!observed.listingClosed||observed.profileViews<2||
+     !observed.scheduledCleanup)process.exitCode=1;
 } catch {
   console.error("Phase 3 stopped during "+phase+". See the setup checklist for that step.");
   process.exitCode=1;

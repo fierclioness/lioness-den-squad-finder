@@ -36,6 +36,8 @@ const store=makeRequestStore({query,allowedTesterIds:audience});
 const otherStore=makeRequestStore({query:otherQuery,allowedTesterIds:audience});
 const handler=makeMatchmakerServer({query,publicKeyHex,guildId:guild,enabled:true,allowedTesterIds:audience,requestsEnabled:true,
   requestRoomLinks:{"Squad Room 1":"https://discord.com/channels/"+guild+"/100000000000000020"}});
+const shortcutHandler=makeMatchmakerServer({query,publicKeyHex,guildId:guild,enabled:true,allowedTesterIds:audience,
+  requestsEnabled:true,requestProfileShortcutEnabled:true});
 function components(body){return (body.data.components??[]).flatMap(row=>row.components);}
 function button(body,label){
   const result=components(body).find(c=>c.label===label);
@@ -147,6 +149,7 @@ try{
   assert.doesNotMatch((await reply(a,press("rs:sent:0"))).data.content,/bravo_tester|100000000000000002/);
   assert.match((await reply(a,press("rs:accept:"+request.id))).data.content,/unavailable/);
   assert.match((await reply(outsider,press("rs:accept:"+request.id))).data.content,/authorized testers/);
+  assert.doesNotMatch((await reply(a,press("rs:discord:"+request.id),shortcutHandler)).data.content,/<@/);
 
   const notices=[];
   const worker=makeRequestNoticeWorker({store,sendNotice:async member=>{notices.push(member);return false;}});
@@ -166,6 +169,14 @@ try{
   assert.match(rooms.data.content,/Squad Room 1.*discord\.com\/channels/);
   assert.match(rooms.data.content,/Squad Room 2.*Gaming Lounge/);
   const contact=await reply(a,press("rs:discord:"+request.id));
+  assert.doesNotMatch(contact.data.content,/<@/);
+  for(const [actor,counterpart] of [[a,b],[b,a]]){
+    const shortcut=await reply(actor,press("rs:discord:"+request.id),shortcutHandler);
+    assert.ok(shortcut.data.content.includes("Open Discord profile: <@"+counterpart+">"));
+    assert.ok(!shortcut.data.content.includes("<@"+actor+">"));
+  }
+  const outsiderProfile=await reply(outsider,press("rs:discord:"+request.id),shortcutHandler);
+  assert.doesNotMatch(outsiderProfile.data.content,/<@/);
   assert.match(contact.data.content,/@bravo\\_tester/);
   assert.match((await reply(b,press(button(accepted,"Keep Looking")))).data.content,/listing stays active.*accepted squad connection is still available/);
   assert.match((await reply(b,press(button(accepted,"My Squad Is Ready")))).data.content,/listing is closed/);
@@ -332,7 +343,54 @@ try{
     fetchFn:async()=>Response.json({code:10004},{status:404})});
   assert.equal(await invalid.lookupMember(b),"unknown");
   assert.equal(await invalid.sendNotice(b,async()=>true),false);
-  console.log("Passed trusted departure and REST reconciliation with uncertain results, and simulated generic Discord DMs");
+  const diagnostic=[];
+  let failedAt="";
+  let sends=0;
+  const tracingTransport=makeRequestDiscordTransport({
+    guildId:guild,enabled:true,botToken:"test.token.for.mock.only",onDiagnostic:event=>diagnostic.push(event),
+    async fetchFn(url){
+      if(url.endsWith("/users/@me/channels")){
+        if(failedAt==="open_dm")return Response.json({code:50007,message:"sensitive raw response",id:b},{status:403});
+        if(failedAt==="recipient")return Response.json({id:"100000000000000030",type:1,recipients:[]});
+        return Response.json({id:"100000000000000030",type:1,recipients:[{id:b}]});
+      }
+      if(url.endsWith("/messages")){
+        sends++;
+        if(failedAt==="send_dm")return Response.json({code:50007,message:"sensitive raw response",id:b},{status:403});
+        if(failedAt==="timeout")throw new DOMException("Sensitive network details","TimeoutError");
+        return Response.json({id:"100000000000000031",channel_id:"100000000000000030"});
+      }
+      if(failedAt==="membership")return Response.json({code:10007,message:"sensitive raw response",id:b},{status:404});
+      return Response.json({user:{id:b}});
+    }
+  });
+  for(const [which,event] of [
+    ["membership",{stage:"membership",outcome:"http_error",httpStatus:404,discordCode:10007}],
+    ["open_dm",{stage:"open_dm",outcome:"http_error",httpStatus:403,discordCode:50007}],
+    ["recipient",{stage:"open_dm",outcome:"recipient_confirmation_failed",httpStatus:200}],
+    ["send_dm",{stage:"send_dm",outcome:"http_error",httpStatus:403,discordCode:50007}],
+    ["timeout",{stage:"send_dm",outcome:"timeout"}],
+    ["",{stage:"send_dm",outcome:"accepted",httpStatus:200}]
+  ]){
+    failedAt=which;
+    assert.equal(await tracingTransport.sendNotice(b,async()=>true),which==="");
+    assert.deepEqual(diagnostic.splice(0),[event]);
+  }
+  assert.equal(sends,3);
+  assert.equal(await tracingTransport.sendNotice(b,async()=>false),false);
+  assert.deepEqual(diagnostic.splice(0),[{stage:"consent_before_send",outcome:"ineligible"}]);
+  assert.equal(sends,3,"A late opt-out cannot reach Discord's send endpoint");
+  const consentWorker=makeRequestNoticeWorker({
+    store:{
+      claimNotice:async()=>({id:"00000000-0000-4000-8000-000000000001",member_id:b}),
+      canDeliver:async()=>false,finishNotice:async(_,sent)=>assert.equal(sent,false)
+    },
+    sendNotice:async()=>assert.fail("An ineligible notice must not open a DM"),
+    onDiagnostic:event=>diagnostic.push(event)
+  });
+  assert.equal(await consentWorker(),"unavailable");
+  assert.deepEqual(diagnostic,[{stage:"consent_before_dm",outcome:"ineligible"}]);
+  console.log("Passed private no-ping profile responses, trusted departure, consent and redacted DM diagnostics");
 }finally{
   await Promise.all(clients.map(c=>c.end()));
 }

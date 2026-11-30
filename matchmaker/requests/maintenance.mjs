@@ -2,7 +2,19 @@ const discordId = /^[0-9]{15,22}$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const REQUEST_NOTICE = "You have an update in Den Matchmaker. Open /squad requests in The Lioness Den to view it privately. 💕";
 
-export function makeRequestNoticeWorker({store,sendNotice}) {
+// Worker and transport supply fixed labels. Never forward a response or exception.
+export function emitNoticeDiagnostic(sink,stage,outcome,httpStatus,discordCode){
+  if(typeof sink!=="function")return;
+  const event={stage,outcome};
+  if(Number.isInteger(httpStatus)&&httpStatus>=100&&httpStatus<=599)event.httpStatus=httpStatus;
+  if(outcome==="http_error"&&Number.isInteger(discordCode)&&discordCode>=10000&&discordCode<=99999)
+    event.discordCode=discordCode;
+  try{sink(Object.freeze(event));}catch{
+    // Diagnostic collection cannot affect delivery or retry behavior.
+  }
+}
+
+export function makeRequestNoticeWorker({store,sendNotice,onDiagnostic}) {
   if(typeof sendNotice!=="function")throw Error("A dedicated DM transport is required");
   return async function deliverOne(){
     const job=await store.claimNotice();
@@ -10,12 +22,18 @@ export function makeRequestNoticeWorker({store,sendNotice}) {
     if(!uuid.test(job.id)||typeof job.member_id!=="string"||!discordId.test(job.member_id))
       throw Error("Invalid notification claim");
     const canDeliver=()=>store.canDeliver(job.id,job.member_id);
-    if(!await canDeliver()){
-      await store.finishNotice(job.id,false);
-      return "unavailable";
+    let eligible=false;
+    try{
+      eligible=await canDeliver()===true;
+      if(!eligible)emitNoticeDiagnostic(onDiagnostic,"consent_before_dm","ineligible");
+    }catch{
+      emitNoticeDiagnostic(onDiagnostic,"consent_before_dm","local_error");
     }
     let sent=false;
-    try{sent=(await sendNotice(job.member_id,canDeliver))===true;}catch{
+    try{
+      if(eligible)sent=(await sendNotice(job.member_id,canDeliver))===true;
+    }catch{
+      emitNoticeDiagnostic(onDiagnostic,"delivery_worker","local_error");
       // A timeout can happen after Discord accepted the message. Leave a
       // terminal outcome so repeated worker runs cannot send a duplicate.
     }

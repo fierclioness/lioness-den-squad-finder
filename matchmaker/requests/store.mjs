@@ -59,7 +59,8 @@ export function makeRequestStore({query, allowedTesterIds}) {
         and not matchmaker_requests.is_blocked(sender,recipient)
        order by created_at desc,id desc limit 1 offset $4`,[actor,audience,direction,page]),
     connection: async (actor, id) => (await rows(
-      `select ${privateFields} from matchmaker_requests.requests where ${visibleRequest}
+      `select ${privateFields},case when sender=$1 then recipient else sender end as counterpart_id
+       from matchmaker_requests.requests where ${visibleRequest}
        and id=$3::uuid and status='accepted' and not matchmaker_requests.is_blocked(sender,recipient)`,
       [actor,audience,id]))[0] ?? null,
     decide: (actor, id, decision, username) => result(

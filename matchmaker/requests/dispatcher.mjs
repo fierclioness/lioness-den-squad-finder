@@ -33,7 +33,7 @@ function pages(index,total,destination) {
   return controls.length?[controls]:[];
 }
 
-export function makeRequestDispatcher({store,listingStore,roomLinks={}}) {
+export function makeRequestDispatcher({store,listingStore,roomLinks={},profileShortcutEnabled=false}) {
   const roomNames=["Squad Room 1","Squad Room 2","Gaming Lounge"];
   const rooms=roomNames.map(name=>{
     const url=roomLinks[name];
@@ -103,6 +103,8 @@ export function makeRequestDispatcher({store,listingStore,roomLinks={}}) {
       if(!USERNAME.test(username??""))return denied();
       instructions="💬 Your squadmate’s Discord username is @"+escapeDiscordDisplay(username)+
        ". Open their Discord profile and message them when you’re ready to plan your game.";
+      if(profileShortcutEnabled===true&&typeof row.counterpart_id==="string"&&discordId.test(row.counterpart_id))
+        instructions+="\n\nOpen Discord profile: <@"+row.counterpart_id+">";
     }
     if(action==="ids"){
       const cod=/\b(?:cod|call of duty)\b/i.test(row.game);
