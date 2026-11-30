@@ -211,8 +211,13 @@ try {
   const owner = databases.find(item => item.name === database)?.owner_name;
   if (!/^[a-z_][a-z_0-9]*$/.test(owner ?? "")) fail("Expected a private database owner");
   step = "retrieving the protected connection URI";
-  const q = new URLSearchParams({branch_id: branchId, endpoint_id: endpointId, database_name: database, role_name: owner});
-  const uri = new URL((await read("/connection_uri?" + q)).uri);
+  const connection = neon(["connection-string", "--database-name", database, "--role-name", owner]);
+  const connectionUri = typeof connection === "string" ? connection :
+    connection?.uri ?? connection?.connection_uri ?? connection?.connection_string;
+  if (typeof connectionUri !== "string") fail("The Neon CLI did not return a connection URI");
+  let uri;
+  try { uri = new URL(connectionUri); }
+  catch { fail("The Neon CLI returned an invalid connection URI"); }
   if (uri.protocol !== "postgresql:" || uri.hostname !== host || uri.username !== owner || uri.pathname !== "/" + database)
     fail("Refusing an unexpected database URI");
   uri.searchParams.set("sslmode", "verify-full");
