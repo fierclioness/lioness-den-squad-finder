@@ -426,6 +426,7 @@ try{
   // Simulate a worker stopping after a committed claim. A fresh connection
   // and worker must continue maintenance without replaying that notice.
   await resetPhaseTables();
+  await query("delete from matchmaker_internal.squad_listings where request_reference=$1",[raceListing]);
   const restartListing=await addListing(b);
   await store.setPreferences(b,false,true);
   assert.equal(await store.send(a,await prep(restartListing)),"sent");
