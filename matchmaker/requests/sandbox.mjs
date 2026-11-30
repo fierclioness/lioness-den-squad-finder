@@ -16,12 +16,19 @@ export function assertSandboxApplication(app) {
     throw Error("Use the dedicated, privately owned Phase 3 application with its interaction endpoint blank.");
 }
 
-export function verifySandboxGuild({guilds,members,appId,appOwnerId}) {
-  if(appId!==SANDBOX_APP_ID||!exactId(appOwnerId)||!Array.isArray(guilds)||guilds.length!==1)
+export function requireSandboxGuild(guilds) {
+  if(!Array.isArray(guilds)||guilds.length!==1)
     throw Error("The Phase 3 bot must be installed in exactly one private test server.");
   const guild=guilds[0];
   if(!exactId(guild?.id)||existingGuilds.has(guild.id)||guild.name!==SANDBOX_GUILD)
-    throw Error("The bot is not in the dedicated Phase 3 sandbox.");
+    throw Error("Discord did not return the exact Phase 3 sandbox name.");
+  return guild;
+}
+
+export function verifySandboxGuild({guilds,members,appId,appOwnerId}) {
+  const guild=requireSandboxGuild(guilds);
+  if(appId!==SANDBOX_APP_ID||!exactId(appOwnerId))
+    throw Error("The private app identity or app owner could not be verified.");
   if(!Array.isArray(members)||members.length!==3||members.some(m=>!exactId(m?.id)))
     throw Error("The sandbox must contain only the bot and the two authorized test accounts.");
   const bots=members.filter(m=>m.bot===true);
@@ -31,8 +38,8 @@ export function verifySandboxGuild({guilds,members,appId,appOwnerId}) {
   // Discord confirms ownership by stable account ID even if the owner changes their handle.
   const owner=accounts.find(m=>m.id===appOwnerId&&m.id===guild.ownerId);
   const tester=accounts.find(m=>m.username?.toLowerCase()==="ctrlaltdefeat"&&m.id!==guild.ownerId);
-  if(!owner||!tester||owner.id===tester.id)
-    throw Error("The Discord account handles or sandbox ownership did not match the approved testers.");
+  if(!owner)throw Error("The Discord app owner and sandbox owner are not the same human account.");
+  if(!tester)throw Error("The second human account's Discord username did not match CtrlAltDefeat.");
   return {guildId:guild.id,ownerId:owner.id,testerId:tester.id,accountIds:new Set([owner.id,tester.id])};
 }
 

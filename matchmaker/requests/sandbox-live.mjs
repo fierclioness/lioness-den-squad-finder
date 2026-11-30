@@ -8,7 +8,7 @@ import {squadRequestCommand} from "../discord-command-manifest.mjs";
 import {makeRequestStore} from "./store.mjs";
 import {makeRequestMembership,makeRequestNoticeWorker} from "./maintenance.mjs";
 import {makeRequestDiscordTransport} from "./discord.mjs";
-import {allowedSyntheticListing,assertSandboxApplication,SANDBOX_ROOMS,SANDBOX_TEXT,verifySandboxGuild} from "./sandbox.mjs";
+import {allowedSyntheticListing,assertSandboxApplication,requireSandboxGuild,SANDBOX_ROOMS,SANDBOX_TEXT,verifySandboxGuild} from "./sandbox.mjs";
 
 const token=process.env.PHASE3_BOT_TOKEN;
 if(!token){
@@ -65,15 +65,28 @@ try{
   if(client.application?.id!==app.id||client.user?.id!==app.id)
     throw Error("Gateway application identity did not match the preflight");
 
-  phase="exact two-account roster";
+  phase="isolated Discord server verification";
   const guilds=[...client.guilds.cache.values()];
-  if(guilds.length!==1)throw Error("Use a bot installed only in the isolated server");
-  const guild=guilds[0];
-  const members=await guild.members.fetch({time:15000});
-  const accounts=verifySandboxGuild({
-    guilds,members:[...members.values()].map(m=>m.user),appId:app.id,appOwnerId:app.owner.id
-  });
+  let guild;
+  try{
+    guild=requireSandboxGuild(guilds);
+  }catch(error){
+    console.error(error.message);
+    throw error;
+  }
   if(!guild.available)throw Error("The sandbox guild is unavailable");
+  phase="Discord member retrieval";
+  const members=await guild.members.fetch({time:15000});
+  phase="exact two-account roster";
+  let accounts;
+  try{
+    accounts=verifySandboxGuild({
+      guilds,members:[...members.values()].map(m=>m.user),appId:app.id,appOwnerId:app.owner.id
+    });
+  }catch(error){
+    console.error(error.message);
+    throw error;
+  }
 
   phase="test channel and room permissions";
   const channels=await guild.channels.fetch();
