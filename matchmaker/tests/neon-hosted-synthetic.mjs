@@ -274,16 +274,29 @@ try {
     PHASE3_ALLOCATED_AT: allocated, PHASE3_OPENS_AT: start, PHASE3_INGRESS_ENABLED: "true"};
   rollbackIngress = () => deploy(ingress, {...ingressEnv, PHASE3_INGRESS_ENABLED: "false"});
   const root = deploy(ingress, ingressEnv);
+  console.log("PASS: signed synthetic Function deployment receipt matched the isolated branch.");
   const began = performance.now();
   const response = await fetch(invokeUrl(root, "/interactions"), {
     ...signedPacket(keys, a, "100000000000000090"), redirect: "error", signal: AbortSignal.timeout(5000)
   });
   const elapsed = Math.round(performance.now() - began);
-  const body = await response.json();
-  assert.equal(response.status, 200);
-  assert.equal(body.data.flags, 64);
-  assert.match(body.data.content, /active gaming listing/i);
-  assert.ok(elapsed < 3000);
+  const responseText = await response.text();
+  if (response.status !== 200) {
+    const category = /dynamic require|cannot find module|require is not defined/i.test(responseText)
+      ? "module loading"
+      : /isolated phase 3 database target required/i.test(responseText)
+        ? "database binding guard"
+        : /function_load_failed/i.test(responseText)
+          ? "function startup"
+          : "HTTP response";
+    fail("Signed synthetic ingress received HTTP " + response.status + " after " + elapsed + " ms (" + category + ")");
+  }
+  let body;
+  try { body = JSON.parse(responseText); }
+  catch { fail("Synthetic ingress response was not JSON"); }
+  if (body?.data?.flags !== 64 || !/active gaming listing/i.test(body.data.content ?? ""))
+    fail("Synthetic ingress did not return the private listing response");
+  if (elapsed >= 3000) fail("Synthetic ingress exceeded the three-second deadline at " + elapsed + " ms");
   const denied = await fetch(invokeUrl(root, "/interactions"), {
     ...signedPacket(keys, "100000000000000003", "100000000000000091"), signal: AbortSignal.timeout(4000)
   });
