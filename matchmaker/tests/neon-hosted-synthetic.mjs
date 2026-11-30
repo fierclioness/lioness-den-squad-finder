@@ -287,43 +287,54 @@ try {
   const ingressEnv = {...dbEnv("phase3_ingress"), PHASE3_FUNCTION: "ingress", PHASE3_TEST_PUBLIC_KEY: publicKey,
     PHASE3_ALLOCATED_AT: allocated, PHASE3_OPENS_AT: start, PHASE3_INGRESS_ENABLED: "true"};
   rollbackIngress = () => deploy(ingress, {...ingressEnv, PHASE3_INGRESS_ENABLED: "false"});
-  const root = deploy(ingress, ingressEnv);
-  console.log("PASS: signed synthetic Function deployment receipt matched the isolated branch.");
-  const interactionId = syntheticInteractionId();
-  const began = performance.now();
-  const response = await fetch(invokeUrl(root, "/interactions"), {
-    ...signedPacket(keys, a, interactionId), redirect: "error", signal: AbortSignal.timeout(5000)
-  });
-  const elapsed = Math.round(performance.now() - began);
-  const responseText = await response.text();
-  if (response.status !== 200) {
-    const {rows: [claim]} = await control.query(
-      "select exists(select 1 from matchmaker_internal.discord_interaction_replays where interaction_id=$1) as made", [interactionId]);
-    console.error("Synthetic replay claim present: " + claim.made + ".");
-    const category = /dynamic require|cannot find module|require is not defined/i.test(responseText)
-      ? "module loading"
-      : /isolated phase 3 database target required/i.test(responseText)
-        ? "database binding guard"
-        : /function_load_failed/i.test(responseText)
-          ? "function startup"
-          : "HTTP response";
-    fail("Signed synthetic ingress received HTTP " + response.status + " after " + elapsed + " ms (" + category + ")");
+  try {
+    const root = deploy(ingress, ingressEnv);
+    console.log("PASS: signed synthetic Function deployment receipt matched the isolated branch.");
+    const interactionId = syntheticInteractionId();
+    const began = performance.now();
+    const response = await fetch(invokeUrl(root, "/interactions"), {
+      ...signedPacket(keys, a, interactionId), redirect: "error", signal: AbortSignal.timeout(5000)
+    });
+    const elapsed = Math.round(performance.now() - began);
+    const responseText = await response.text();
+    if (response.status !== 200) {
+      const {rows: [claim]} = await control.query(
+        "select exists(select 1 from matchmaker_internal.discord_interaction_replays where interaction_id=$1) as made", [interactionId]);
+      console.error("Synthetic replay claim present: " + claim.made + ".");
+      const category = /dynamic require|cannot find module|require is not defined/i.test(responseText)
+        ? "module loading"
+        : /isolated phase 3 database target required/i.test(responseText)
+          ? "database binding guard"
+          : /function_load_failed/i.test(responseText)
+            ? "function startup"
+            : "HTTP response";
+      fail("Signed synthetic ingress received HTTP " + response.status + " after " + elapsed + " ms (" + category + ")");
+    }
+    let body;
+    try { body = JSON.parse(responseText); }
+    catch { fail("Synthetic ingress response was not JSON"); }
+    if (body?.data?.flags !== 64 || !/active gaming listing/i.test(body.data.content ?? ""))
+      fail("Synthetic ingress did not return the private listing response");
+    if (elapsed >= 3000) fail("Synthetic ingress exceeded the three-second deadline at " + elapsed + " ms");
+    console.log("PASS: the first hosted synthetic interaction returned a private listing reply in " + elapsed + " ms.");
+    step = "hosted signed outsider refusal";
+    const denied = await fetch(invokeUrl(root, "/interactions"), {
+      ...signedPacket(keys, "100000000000000003", syntheticInteractionId()), signal: AbortSignal.timeout(4000)
+    });
+    if (denied.status !== 200) fail("Hosted outsider response had HTTP " + denied.status);
+    const blocked = await denied.json();
+    if (blocked?.data?.flags !== 64 || !/authorized testers/i.test(blocked.data.content ?? ""))
+      fail("Hosted outsider response did not match the private allowlist denial");
+    step = "hosted unsigned refusal";
+    const unsigned = await fetch(invokeUrl(root, "/interactions"), {method: "POST", body:"{}", signal: AbortSignal.timeout(4000)});
+    if (unsigned.status !== 401) fail("Hosted unsigned response had HTTP " + unsigned.status);
+    console.log("PASS: hosted outsider and unsigned requests were denied.");
+  } catch (error) {
+    failed = true;
+    console.error("Phase 3 problem during " + step + ".");
+    if (error instanceof PreflightFailure) console.error(error.message + ".");
+    if (rollbackIngress) { rollbackIngress(); rollbackIngress = null; }
   }
-  let body;
-  try { body = JSON.parse(responseText); }
-  catch { fail("Synthetic ingress response was not JSON"); }
-  if (body?.data?.flags !== 64 || !/active gaming listing/i.test(body.data.content ?? ""))
-    fail("Synthetic ingress did not return the private listing response");
-  if (elapsed >= 3000) fail("Synthetic ingress exceeded the three-second deadline at " + elapsed + " ms");
-  const denied = await fetch(invokeUrl(root, "/interactions"), {
-    ...signedPacket(keys, "100000000000000003", syntheticInteractionId()), signal: AbortSignal.timeout(4000)
-  });
-  const blocked = await denied.json();
-  assert.equal(blocked.data.flags, 64);
-  assert.match(blocked.data.content, /authorized testers/);
-  const unsigned = await fetch(invokeUrl(root, "/interactions"), {method: "POST", body:"{}", signal: AbortSignal.timeout(4000)});
-  assert.equal(unsigned.status, 401);
-  console.log("PASS: fresh synthetic ingress launched and returned a private reply in " + elapsed + " ms. Outsider and unsigned requests denied.");
 
   step = "native scheduled cleanup and safe rollback";
   const workerEnv = {...dbEnv("phase3_maintenance"), PHASE3_FUNCTION: "maintenance"};
@@ -361,7 +372,7 @@ try {
   console.log("PASS: native schedule purged the expired connection and preserved the in-window connection.");
 
   neon(["triggers","update",triggerId,"--enabled","false"]);
-  const paused = rollbackIngress();
+  const paused = deploy(ingress, {...ingressEnv, PHASE3_INGRESS_ENABLED: "false"});
   const unavailable = await fetch(invokeUrl(paused, "/interactions"), {
     ...signedPacket(keys, a, syntheticInteractionId()), signal: AbortSignal.timeout(5000)
   });
