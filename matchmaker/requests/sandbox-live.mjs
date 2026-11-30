@@ -23,9 +23,11 @@ const pool=new pg.Pool({max:4});
 const client=new Client({intents:[GatewayIntentBits.Guilds,GatewayIntentBits.GuildMembers],
   allowedMentions:{parse:[]}});
 const abort=new AbortController();
-const liveWindowMinutes=60;
+const singleDm=process.env.PHASE3_SINGLE_DM==="true";
+const liveWindowMinutes=singleDm?20:60;
 let phase="disposable database guard";
 let complete=false;
+let dmAttempted=false;
 process.once("SIGTERM",()=>abort.abort());
 const observed={
   privateReplies:0,dmSent:0,dmUnavailable:0,accepted:0,declined:0,outgoingSaved:0,
@@ -205,6 +207,21 @@ try{
         data={custom_id:interaction.customId,component_type:interaction.isButton()?2:3,
           ...(interaction.isStringSelectMenu()?{values:interaction.values}:{})};
       }else return;
+      if(singleDm){
+        const actor=interaction.user.id;
+        const [,action,reference]=(data.custom_id??"").split(":");
+        const [command]=data.options??[];
+        const readCommand=type===2&&["list","requests"].includes(command?.name)&&!command.options?.length;
+        const readButton=type===3&&["inbox","sent","listing","previous","next","settings"].includes(action);
+        const consentButton=type===3&&actor===accounts.ownerId&&["dmOn","dmOff"].includes(action);
+        const requestStep=type===3&&actor===accounts.testerId&&!dmAttempted&&
+          (["send","cancel"].includes(action)||(reference===ownerListing.request_reference&&
+           ["start","duration","preset"].includes(action)));
+        if(!readCommand&&!readButton&&!consentButton&&!requestStep){
+          await interaction.reply({content:"This session is for one test notification. Use /squad list or /squad requests.",flags:MessageFlags.Ephemeral});
+          return;
+        }
+      }
       const kind=type===2?"slash command":data.custom_id.startsWith("rs:start:")?"request-start button":
         interaction.isButton()?"button":"select menu";
       console.log("Sandbox interaction received: "+kind);
@@ -252,7 +269,9 @@ try{
   });
 
   phase="live session";
-  console.log("READY: run the combined Discord checks in #phase3-checks. Synthetic listings only.");
+  console.log(singleDm
+    ?"READY: single-notification test in #phase3-checks. Synthetic listings only."
+    :"READY: run the combined Discord checks in #phase3-checks. Synthetic listings only.");
   const deadline=Date.now()+liveWindowMinutes*60_000;
   console.log("Sandbox session ends at "+new Date(deadline).toISOString()+".");
   while(!abort.signal.aborted&&Date.now()<deadline){
@@ -267,15 +286,23 @@ try{
       console.log("PASS: scheduled cleanup removed old synthetic outcomes and preserved an in-window connection.");
     }
     if(++cycles%12===0)await member.reconcile();
+    if(singleDm&&dmAttempted)continue;
     const sent=await notify();
     if(sent==="sent")observed.dmSent++;
     if(sent==="unavailable")observed.dmUnavailable++;
+    if(singleDm&&(sent==="sent"||sent==="unavailable")){
+      dmAttempted=true;
+      console.log("SINGLE DM: attempt complete. Verify private inbox and use /phase3-finish.");
+    }
   }
   if(!complete&&!abort.signal.aborted)console.log("The isolated Discord test window expired.");
   console.log("Isolated session evidence "+JSON.stringify(observed));
   if(!observed.dmSent)console.log("DM delivery remains unverified. Review the diagnostic stage and outcome.");
   const dmAttempts=observed.dmSent+observed.dmUnavailable;
-  if(!complete||invalidRoster||!observed.privateReplies||dmAttempts<1||observed.dmDiagnostics!==dmAttempts||
+  if(singleDm){
+    if(!complete||invalidRoster||observed.outgoingSaved!==1||dmAttempts!==1||
+       observed.dmDiagnostics!==1||!observed.scheduledCleanup)process.exitCode=1;
+  }else if(!complete||invalidRoster||!observed.privateReplies||dmAttempts<1||observed.dmDiagnostics!==dmAttempts||
      !observed.accepted||!observed.declined||observed.outgoingSaved<2||!observed.duplicateStoppedEarly||
      !observed.declineStoppedEarly||!observed.keepLooking||!observed.listingClosed||observed.profileViews<2||
      !observed.scheduledCleanup)process.exitCode=1;

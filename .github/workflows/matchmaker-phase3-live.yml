@@ -16,7 +16,8 @@ jobs:
     if: >-
       github.repository == 'fierclioness/lioness-den-squad-finder' &&
       github.ref == 'refs/heads/feature/request-to-squad-up-phase-3' &&
-      github.event.head_commit.message == 'Start approved Phase 3 live test'
+      (github.event.head_commit.message == 'Start approved Phase 3 live test' ||
+       github.event.head_commit.message == 'Start approved Phase 3 single DM test')
     runs-on: ubuntu-latest
     timeout-minutes: 70
     environment: phase3-live
@@ -73,4 +74,5 @@ jobs:
         env:
           PHASE3_BOT_TOKEN: ${{ secrets.PHASE3_BOT_TOKEN }}
           PHASE3_TEST_ACCOUNT_IDS: ${{ secrets.PHASE3_TEST_ACCOUNT_IDS }}
+          PHASE3_SINGLE_DM: ${{ github.event.head_commit.message == 'Start approved Phase 3 single DM test' }}
         run: node matchmaker/requests/sandbox-live.mjs
