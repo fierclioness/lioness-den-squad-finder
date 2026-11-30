@@ -2,7 +2,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 
@@ -41,7 +43,23 @@ function neon(args, { raw = false } = {}) {
   const result = spawnSync("neon", [...args, "--project-id", projectId, "--branch", branchId,
     ...(raw ? [] : ["--output", "json"])], {encoding: "utf8", timeout: 50000, maxBuffer: 1024 * 1024});
   const operation = args[0] === "connection-string" ? args[0] : args.slice(0, 2).join(" ");
-  if (result.status !== 0 || result.error) fail("Pinned Neon CLI command failed during " + operation);
+  if (result.status !== 0 || result.error) {
+    const output = result.stderr + "\n" + result.stdout;
+    const reason = /\b403\b|forbidden|permission denied|not authorized to/i.test(output)
+      ? "permission denied by Neon"
+      : /\b401\b|unauthorized|authentication failed/i.test(output)
+        ? "authentication refused by Neon"
+        : /unknown argument|invalid option|unknown command/i.test(output)
+          ? "unsupported CLI command option"
+          : /esbuild|could not resolve|build failed|bundle/i.test(output)
+            ? "source bundling or build failed"
+            : /\b402\b|requires a paid|upgrade.*plan|billing/i.test(output)
+              ? "billing or plan gate"
+              : /\b400\b|invalid/i.test(output)
+                ? "provider rejected a deployment input"
+                : "unclassified CLI error";
+    fail("Pinned Neon CLI " + operation + " failed (" + reason + ")");
+  }
   if (raw) return result.stdout.trim();
   try { return JSON.parse(result.stdout); }
   catch { fail("Neon returned non-JSON output during " + operation); }
@@ -240,6 +258,13 @@ try {
     return { DATABASE_URL: scoped.toString(), DATABASE_URL_UNPOOLED: scoped.toString(),
       PHASE3_ENDPOINT_HOST: host, PHASE3_CLOSES_AT: stop };
   };
+
+  step = "authorizing a credential-free Neon Function deployment probe";
+  const probeDir = await mkdtemp(join(tmpdir(), "phase3-neon-"));
+  const probe = join(probeDir, "index.mjs");
+  await writeFile(probe, "export default () => new Response(null, {status: 503});\n");
+  neon(["functions", "deploy", ingress, "--src", probe, "--no-bundle", "--wait"]);
+  console.log("PASS: scoped credential deployed an inert Function with no project data access.");
 
   step = "synthetic HTTPS deployment, timing and private access";
   const keys = generateKeyPairSync("ed25519");
