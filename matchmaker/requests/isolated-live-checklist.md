@@ -17,6 +17,12 @@ This uses a short-lived GitHub Actions runner and its disposable PostgreSQL data
 4. **FiercLioness** chooses **Keep Looking** so the listing stays available for one last request. **CtrlAltDefeat** sends another request using **Plan Ahead** and **No additional message**. **FiercLioness** declines it. **CtrlAltDefeat** checks Outgoing for the decline and tries one more request to confirm the cooldown.
 5. **CtrlAltDefeat** leaves **Den Matchmaker Phase 3 Sandbox**. Wait for the operator to confirm the live departure signal and cleanup, then **FiercLioness** runs `/phase3-finish`. The temporary test database is discarded when the job closes.
 
+## Resuming after the initial live checks
+
+The [first live run](https://github.com/fierclioness/lioness-den-squad-finder/actions/runs/46349335851) verified the roster, channel permissions, guild-only commands and scheduled cleanup. The testers confirmed that FiercLioness's listing was visible and that **Request to Squad Up** appeared. The first run recorded seven private replies and then expired before the request flow was completed.
+
+On a resumed run, the disposable database already contains the synthetic listing. FiercLioness chooses whether to re-enable DM notifications. CtrlAltDefeat opens a fresh **/squad list** and continues at **Request to Squad Up**. The run prints the new 45-minute window's end time.
+
 ## Evidence and test limits
 
 The job checks the exact two-account roster, app separation, slash command scope, voice-channel permissions, successful private replies, DM delivery, accept and decline, connection choices, blocked requests, real server departure, and the scheduled cleanup of pre-aged synthetic records. The existing disposable PostgreSQL suite covers the full duration and quota boundaries, simultaneous operations, block and pause, DM opt-out and delivery failure, listing close, and retention. There is no 24- or 72-hour wait for the test.

@@ -18,7 +18,7 @@ jobs:
   sandbox:
     if: github.repository == 'fierclioness/lioness-den-squad-finder' && github.ref == 'refs/heads/feature/request-to-squad-up-phase-3'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 55
     environment: phase3-live
     services:
       postgres:
@@ -73,4 +73,5 @@ jobs:
         env:
           PHASE3_BOT_TOKEN: ${{ secrets.PHASE3_BOT_TOKEN }}
           PHASE3_TEST_ACCOUNT_IDS: ${{ secrets.PHASE3_TEST_ACCOUNT_IDS }}
+          PHASE3_RESUME_LISTING: "true"
         run: node matchmaker/requests/sandbox-live.mjs

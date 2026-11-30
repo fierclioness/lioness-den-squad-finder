@@ -23,6 +23,7 @@ const pool=new pg.Pool({max:4});
 const client=new Client({intents:[GatewayIntentBits.Guilds,GatewayIntentBits.GuildMembers],
   allowedMentions:{parse:[]}});
 const abort=new AbortController();
+const liveWindowMinutes=45;
 let phase="disposable database guard";
 let complete=false;
 process.once("SIGTERM",()=>abort.abort());
@@ -123,6 +124,17 @@ try{
       return await db.query(sql,params);
     }finally{db.release();}
   };
+  if(process.env.PHASE3_RESUME_LISTING==="true"){
+    phase="restore the synthetic sandbox listing";
+    const owner=accounts.ownerId;
+    const preview=await query(
+      "select matchmaker_internal.prepare_preview($1,'Call of Duty (TEST)','Xbox','Casual','Optional','ET','Friday evening (TEST)') as token",
+      [owner]
+    );
+    const listing=await query("select matchmaker_internal.confirm_preview($1,$2) as id",[owner,preview.rows[0].token]);
+    if(!listing.rows[0]?.id)throw Error("The resume listing was not created");
+    console.log("PASS: restored the private synthetic listing for the resumed test.");
+  }
   const store=makeRequestStore({query,allowedTesterIds:accounts.accountIds});
   const transport=makeRequestDiscordTransport({botToken:token,guildId:accounts.guildId,fetchFn:fetch,enabled:true});
   const member=makeRequestMembership({store,guildId:accounts.guildId,lookupMember:transport.lookupMember});
@@ -159,6 +171,7 @@ try{
     if(invalidRoster||abort.signal.aborted||interaction.guildId!==accounts.guildId||
        interaction.applicationId!==app.id||interaction.channelId!==text[0].id||interaction.user.bot||
        !accounts.accountIds.has(interaction.user.id))return;
+    let step="classify";
     try{
       if(interaction.isChatInputCommand()&&interaction.commandName===finish.name){
         if(interaction.user.id!==accounts.ownerId)return;
@@ -180,6 +193,13 @@ try{
         data={custom_id:interaction.customId,component_type:interaction.isButton()?2:3,
           ...(interaction.isStringSelectMenu()?{values:interaction.values}:{})};
       }else return;
+      const kind=type===2?"slash command":data.custom_id.startsWith("rs:start:")?"request-start button":
+        interaction.isButton()?"button":"select menu";
+      console.log("Sandbox interaction received: "+kind);
+      step="acknowledge";
+      await interaction.deferReply({flags:MessageFlags.Ephemeral});
+      console.log("Sandbox interaction acknowledged: "+kind);
+      step="dispatch";
       // This in-process envelope authenticates the already-trusted Gateway payload
       // to the same isolated verifier used by the web adapter. It is never sent.
       const timestamp=String(Math.floor(Date.now()/1000));
@@ -188,11 +208,16 @@ try{
       const signature=sign(null,Buffer.concat([Buffer.from(timestamp),body]),keys.privateKey).toString("hex");
       const outcome=await handler(new Request("https://example.invalid/phase3",{method:"POST",body,
         headers:{"x-signature-ed25519":signature,"x-signature-timestamp":timestamp}}));
-      if(!outcome.ok)return;
+      if(!outcome.ok){
+        console.log("Sandbox dispatch declined with HTTP "+outcome.status+".");
+        throw Error("The application rejected the signed interaction.");
+      }
       const reply=await outcome.json();
-      if(reply.type!==4||reply.data?.flags!==64)return;
-      await interaction.reply({content:reply.data.content,components:reply.data.components??[],
-        flags:MessageFlags.Ephemeral,allowedMentions:{parse:[]}});
+      if(reply.type!==4||reply.data?.flags!==64)throw Error("Expected an ephemeral response.");
+      step="reply";
+      await interaction.editReply({content:reply.data.content,components:reply.data.components??[],
+        allowedMentions:{parse:[]}});
+      console.log("Sandbox interaction replied: "+kind);
       observed.privateReplies++;
       if(reply.data.content.includes("Your request is in their inbox"))observed.outgoingSaved++;
       if(reply.data.content.includes("Request declined"))observed.declined++;
@@ -200,12 +225,20 @@ try{
       if(type===3&&data.custom_id.startsWith("rs:accept:")&&reply.data.content.includes("YOUR SQUAD CONNECTION"))observed.accepted++;
       if(type===3&&/^rs:(discord|ids|rooms):/.test(data.custom_id)&&reply.data.content.includes("YOUR SQUAD CONNECTION"))observed.connectionChoices++;
       if(type===3&&data.custom_id.startsWith("rs:rooms:")&&reply.data.content.includes("Squad Room 1"))observed.roomSteps++;
-    }catch{console.log("FAIL: a private Discord interaction could not be returned.");}
+    }catch{
+      console.log("FAIL: sandbox interaction could not complete during "+step+".");
+      if(interaction.deferred){
+        try{
+          await interaction.editReply({content:"That test action didn’t go through. Open /squad list or /squad requests and try again.",components:[]});
+        }catch{console.log("FAIL: the sandbox fallback reply could not be returned.");}
+      }
+    }
   });
 
   phase="live session";
   console.log("READY: run the combined Discord checks in #phase3-checks. Synthetic listings only.");
-  const deadline=Date.now()+30*60_000;
+  const deadline=Date.now()+liveWindowMinutes*60_000;
+  console.log("Sandbox session ends at "+new Date(deadline).toISOString()+".");
   while(!abort.signal.aborted&&Date.now()<deadline){
     try{await delay(5000,undefined,{signal:abort.signal});}catch{break;}
     if(invalidRoster||abort.signal.aborted)break;
@@ -222,6 +255,7 @@ try{
     if(sent==="sent")observed.dmSent++;
     if(sent==="unavailable")observed.dmUnavailable++;
   }
+  if(!complete&&!abort.signal.aborted)console.log("The isolated Discord test window expired.");
   console.log("Isolated session evidence "+JSON.stringify(observed));
   if(!complete||invalidRoster||!observed.privateReplies||!observed.dmSent||!observed.accepted||
      !observed.declined||observed.outgoingSaved<2||!observed.unauthorizedOrCooldown||
