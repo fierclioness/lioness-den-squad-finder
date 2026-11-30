@@ -27,19 +27,20 @@ let credential;
 let control;
 let rollbackIngress;
 let failed = false;
-const fail = (reason) => { throw Error(reason); };
+class PreflightFailure extends Error {}
+const fail = (reason) => { throw new PreflightFailure(reason); };
 
 async function read(path) {
   const response = await fetch(api + path, {headers: {Authorization: "Bearer " + credential},
     signal: AbortSignal.timeout(10000), redirect: "error"});
-  if (!response.ok) fail("Neon API read failed");
+  if (!response.ok) fail("Neon API refused a read with HTTP " + response.status);
   return response.json();
 }
 
 function neon(args) {
   const result = spawnSync("neon", [...args, "--project-id", projectId, "--branch", branchId, "--output", "json"],
     {encoding: "utf8", timeout: 50000, maxBuffer: 1024 * 1024});
-  if (result.status !== 0 || result.error) fail("Pinned Neon CLI command failed");
+  if (result.status !== 0 || result.error) fail("Pinned Neon CLI command failed during " + args.slice(0, 2).join(" "));
   return JSON.parse(result.stdout);
 }
 
@@ -73,8 +74,8 @@ const roles = {
     internal: ["close_my_listing", "expire_due_listings", "purge_expired_transient_rows", "purge_resolved_listings"],
     requests: ["lock_writes", "listing_ended", "member_left", "cleanup"],
     tables: {
-      squad_listings: "select,update,delete", discord_interaction_replays: "select,delete",
-      pending_previews: "select,delete", post_outbox: "select,update,delete",
+      squad_listings: "select,update,delete", discord_interaction_replays: "select,update,delete",
+      pending_previews: "select,update,delete", post_outbox: "select,update,delete",
       post_receipts: "select,delete", cleanup_outbox: "select,insert,delete",
       reconciliation_audit: "select,delete", phase3_preflight_runs: "select,insert,update"
     },
@@ -206,19 +207,22 @@ try {
       !Number.isFinite(allocated) || allocated > start || stop - allocated > 280 * 60 * 60 * 1000)
     fail("Exact hosted preflight settings required");
 
-  step = "guarded migration and least-privilege runtime roles";
+  step = "locating the dedicated database owner";
   const owner = databases.find(item => item.name === database)?.owner_name;
   if (!/^[a-z_][a-z_0-9]*$/.test(owner ?? "")) fail("Expected a private database owner");
+  step = "retrieving the protected connection URI";
   const q = new URLSearchParams({branch_id: branchId, endpoint_id: endpointId, database_name: database, role_name: owner});
   const uri = new URL((await read("/connection_uri?" + q)).uri);
   if (uri.protocol !== "postgresql:" || uri.hostname !== host || uri.username !== owner || uri.pathname !== "/" + database)
     fail("Refusing an unexpected database URI");
   uri.searchParams.set("sslmode", "verify-full");
+  step = "connecting to the isolated PostgreSQL 18 server";
   control = new Client({connectionString: uri.toString(), statement_timeout: 7000, connectionTimeoutMillis: 5000});
   await control.connect();
   const {rows: [server]} = await control.query("select current_database() as db, current_setting('server_version_num')::int as version");
   if (server.db !== database || server.version < 180000 || server.version >= 190000) fail("Wrong database server");
   const passwords = Object.fromEntries(Object.keys(roles).map(role => [role, randomBytes(32).toString("hex")]));
+  step = "guarded migration and least-privilege runtime roles";
   await installRuntimeRoles(passwords);
   console.log("PASS: isolated PostgreSQL 18 migration and separate runtime privileges.");
   const dbEnv = role => {
@@ -308,6 +312,7 @@ try {
 } catch (error) {
   failed = true;
   console.error("Phase 3 stopped during " + step + ".");
+  if (error instanceof PreflightFailure) console.error(error.message + ".");
   if (error && /^[0-9A-Z]{5}$/.test(error.code ?? "")) console.error("PostgreSQL status " + error.code + ".");
 } finally {
   if (triggerId) {
