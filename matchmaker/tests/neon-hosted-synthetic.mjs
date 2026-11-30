@@ -1,7 +1,7 @@
 // Runs only on the explicitly authorized, private Phase 3 workflow.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { generateKeyPairSync, randomBytes, randomInt, sign } from "node:crypto";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -186,6 +186,10 @@ async function installRuntimeRoles(passwords) {
 function invokeUrl(root, path) {
   return new URL(path, root);
 }
+function syntheticInteractionId() {
+  return "1000000000" + String(randomInt(100000000, 1000000000));
+}
+
 function signedPacket(keys, actor, interactionId, type = 2) {
   const timestamp = String(Math.floor(Date.now() / 1000));
   const body = JSON.stringify({
@@ -260,6 +264,16 @@ try {
       PHASE3_ENDPOINT_HOST: host, PHASE3_CLOSES_AT: stop };
   };
 
+  step = "checking the ingress role can claim synthetic Discord interactions";
+  const ingressCheck = new Client({connectionString: dbEnv("phase3_ingress").DATABASE_URL,
+    statement_timeout: 2500, connectionTimeoutMillis: 3500});
+  try {
+    await ingressCheck.connect();
+    const {rows: [claim]} = await ingressCheck.query("select matchmaker_internal.claim_interaction($1) as accepted", [syntheticInteractionId()]);
+    if (claim.accepted !== true) fail("The scoped role could not claim a new replay");
+  } finally { await ingressCheck.end().catch(() => {}); }
+  console.log("PASS: ingress PostgreSQL role accepted an isolated new replay claim.");
+
   step = "authorizing a credential-free Neon Function deployment probe";
   const probeDir = await mkdtemp(join(tmpdir(), "phase3-neon-"));
   const probe = join(probeDir, "index.mjs");
@@ -275,13 +289,17 @@ try {
   rollbackIngress = () => deploy(ingress, {...ingressEnv, PHASE3_INGRESS_ENABLED: "false"});
   const root = deploy(ingress, ingressEnv);
   console.log("PASS: signed synthetic Function deployment receipt matched the isolated branch.");
+  const interactionId = syntheticInteractionId();
   const began = performance.now();
   const response = await fetch(invokeUrl(root, "/interactions"), {
-    ...signedPacket(keys, a, "100000000000000090"), redirect: "error", signal: AbortSignal.timeout(5000)
+    ...signedPacket(keys, a, interactionId), redirect: "error", signal: AbortSignal.timeout(5000)
   });
   const elapsed = Math.round(performance.now() - began);
   const responseText = await response.text();
   if (response.status !== 200) {
+    const {rows: [claim]} = await control.query(
+      "select exists(select 1 from matchmaker_internal.discord_interaction_replays where interaction_id=$1) as made", [interactionId]);
+    console.error("Synthetic replay claim present: " + claim.made + ".");
     const category = /dynamic require|cannot find module|require is not defined/i.test(responseText)
       ? "module loading"
       : /isolated phase 3 database target required/i.test(responseText)
@@ -298,7 +316,7 @@ try {
     fail("Synthetic ingress did not return the private listing response");
   if (elapsed >= 3000) fail("Synthetic ingress exceeded the three-second deadline at " + elapsed + " ms");
   const denied = await fetch(invokeUrl(root, "/interactions"), {
-    ...signedPacket(keys, "100000000000000003", "100000000000000091"), signal: AbortSignal.timeout(4000)
+    ...signedPacket(keys, "100000000000000003", syntheticInteractionId()), signal: AbortSignal.timeout(4000)
   });
   const blocked = await denied.json();
   assert.equal(blocked.data.flags, 64);
@@ -345,7 +363,7 @@ try {
   neon(["triggers","update",triggerId,"--enabled","false"]);
   const paused = rollbackIngress();
   const unavailable = await fetch(invokeUrl(paused, "/interactions"), {
-    ...signedPacket(keys, a, "100000000000000092"), signal: AbortSignal.timeout(5000)
+    ...signedPacket(keys, a, syntheticInteractionId()), signal: AbortSignal.timeout(5000)
   });
   assert.equal(unavailable.status, 503);
   rollbackIngress = null;

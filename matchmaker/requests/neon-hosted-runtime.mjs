@@ -21,7 +21,14 @@ if (!["ingress", "maintenance"].includes(phase) || !Number.isSafeInteger(closesA
 const pool = new Pool({connectionString: url.toString(), max: 1, allowExitOnIdle: true,
   idleTimeoutMillis: 1000, connectionTimeoutMillis: 1800, statement_timeout: 1200});
 pool.on("error", () => console.log("phase3 synthetic idle connection reset"));
-const query = (sql, params) => pool.query(sql, params);
+async function query(sql, params) {
+  try { return await pool.query(sql, params); }
+  catch (error) {
+    const status = /^[0-9A-Z]{5}$/.test(error.code ?? "") ? error.code : "unavailable";
+    console.log("phase3 synthetic database status " + status);
+    throw Error("Private PostgreSQL query failed");
+  }
+}
 const ingress = phase === "ingress" ? makeNeonPreflightIngress({
   guildId, accountIds, query,
   publicKeyHex: process.env.PHASE3_TEST_PUBLIC_KEY,
