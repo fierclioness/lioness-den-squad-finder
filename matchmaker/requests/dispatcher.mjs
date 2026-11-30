@@ -87,7 +87,7 @@ export function makeRequestDispatcher({store,listingStore,roomLinks={},profileSh
       "👑 SQUAD REQUEST SETTINGS",
       "Incoming requests: **"+(p.incoming_paused?"Paused":"Allowed")+"**",
       "Discord DM notifications: **"+(p.dm_opt_in?"On":"Off")+"**",
-      "Turning on DMs lets Den Matchmaker send you private request alerts. You can turn them off here any time. Your inbox is always available.",
+      "DM alerts are optional. To get them, turn them on here and allow DMs in this server’s Discord privacy settings. You can turn alerts off anytime and use your private inbox in /squad requests.",
       "To manage a block, choose a member in /squad requests with the block or unblock option. 💕"
     ].join("\n\n"),[["rs:"+(p.incoming_paused?"resume":"pause"),"rs:"+(p.dm_opt_in?"dmOff":"dmOn")],home]);
   }

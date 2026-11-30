@@ -127,7 +127,14 @@ try{
   assert.equal((await store.preferences(b)).dm_opt_in,false);
   const settings=await reply(b,press("rs:settings"));
   assert.match(settings.data.content,/DM notifications: \*\*Off/);
-  await reply(b,press(button(settings,"Enable DM notifications")));
+  const onSettings=await reply(b,press(button(settings,"Enable DM notifications")));
+  assert.match(onSettings.data.content,/DM notifications: \*\*On/);
+  for(const response of [settings,onSettings]){
+    assert.match(response.data.content,/DM alerts are optional/);
+    assert.match(response.data.content,/turn them on here and allow DMs in this server’s Discord privacy settings/);
+    assert.match(response.data.content,/use your private inbox in \/squad requests/);
+    assert.ok(button(response,"Incoming"));
+  }
   assert.equal((await store.preferences(b)).dm_opt_in,true);
   const token=await prep(listingB,24,4);
   assert.equal(await otherStore.send(b,token),"unavailable","Another account cannot confirm a preview");
