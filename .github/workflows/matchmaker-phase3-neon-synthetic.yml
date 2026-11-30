@@ -1,0 +1,37 @@
+name: Den Matchmaker Phase 3 hosted synthetic preflight
+on:
+  push:
+    branches:
+      - feature/request-to-squad-up-phase-3
+
+permissions:
+  contents: read
+
+concurrency:
+  group: den-matchmaker-phase3-neon
+  cancel-in-progress: false
+
+jobs:
+  hosted-synthetic:
+    if: >-
+      github.repository == 'fierclioness/lioness-den-squad-finder' &&
+      github.ref == 'refs/heads/feature/request-to-squad-up-phase-3' &&
+      github.event.head_commit.message == 'Run approved Phase 3 Neon synthetic preflight'
+    environment: phase3-live
+    timeout-minutes: 12
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pinned deployment and PostgreSQL tools
+        run: |
+          npm install --global neon@9.10.1
+          npm install --no-save --package-lock=false --ignore-scripts pg@8.16.3
+      - name: Run the bounded synthetic checks against the dedicated Neon Free project
+        env:
+          NEON_API_KEY: ${{ secrets.PHASE3_NEON_API_KEY }}
+        run: node matchmaker/tests/neon-hosted-synthetic.mjs

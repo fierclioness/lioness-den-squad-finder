@@ -1,0 +1,325 @@
+// Runs only on the explicitly authorized, private Phase 3 workflow.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import pg from "pg";
+
+const { Client } = pg;
+const projectId = "broad-frost-01018980";
+const branchId = "br-restless-waterfall-bc771w6d";
+const endpointId = "ep-raspy-cherry-bc1x5cay";
+const database = "den_matchmaker_phase3";
+const awsRegion = "aws-us-east-1";
+const api = "https://console.neon.tech/api/v2/projects/" + projectId;
+const ref = "refs/heads/feature/request-to-squad-up-phase-3";
+const ingress = "phase3preflightingress";
+const worker = "phase3preflightmaintenance";
+const scheduleName = "phase3-preflight-synthetic";
+const source = "matchmaker/requests/neon-hosted-runtime.mjs";
+const a = "100000000000000001";
+const b = "100000000000000002";
+const guild = "100000000000000800";
+let step = "workflow isolation";
+let triggerId;
+let credential;
+let control;
+let rollbackIngress;
+let failed = false;
+const fail = (reason) => { throw Error(reason); };
+
+async function read(path) {
+  const response = await fetch(api + path, {headers: {Authorization: "Bearer " + credential},
+    signal: AbortSignal.timeout(10000), redirect: "error"});
+  if (!response.ok) fail("Neon API read failed");
+  return response.json();
+}
+
+function neon(args) {
+  const result = spawnSync("neon", [...args, "--project-id", projectId, "--branch", branchId, "--output", "json"],
+    {encoding: "utf8", timeout: 50000, maxBuffer: 1024 * 1024});
+  if (result.status !== 0 || result.error) fail("Pinned Neon CLI command failed");
+  return JSON.parse(result.stdout);
+}
+
+function deploy(slug, options) {
+  const flags = Object.entries(options).flatMap(([name, value]) => ["--env", name + "=" + value]);
+  neon(["functions", "deploy", slug, "--src", source, "--wait", ...flags]);
+  const receipt = neon(["functions", "get", slug]);
+  const fn = receipt.function ?? receipt;
+  const url = new URL(fn.invocation_url);
+  if (url.protocol !== "https:" || !url.hostname.startsWith(branchId + "-" + slug + ".") ||
+      !url.hostname.endsWith(".us-east-1.aws.neon.tech") || url.username || url.password)
+    fail("Unexpected function invocation endpoint");
+  return url;
+}
+
+const internal = "matchmaker_internal";
+const requests = "matchmaker_requests";
+const roles = {
+  phase3_ingress: {
+    internal: ["prepare_preview", "confirm_preview", "cancel_preview", "claim_interaction", "close_with_post_guard"],
+    requests: ["lock_writes", "is_blocked", "listing_ended", "prepare_request", "request_gate",
+      "send_request", "decide_request", "set_block", "block_from_request", "set_preferences"],
+    tables: {
+      squad_listings: "select,insert,update", discord_interaction_replays: "select,insert",
+      pending_previews: "select,insert,update,delete", post_outbox: "select,update",
+      post_receipts: "select", cleanup_outbox: "select,insert"
+    },
+    sequence: ["squad_listings"]
+  },
+  phase3_maintenance: {
+    internal: ["close_my_listing", "expire_due_listings", "purge_expired_transient_rows", "purge_resolved_listings"],
+    requests: ["lock_writes", "listing_ended", "member_left", "cleanup"],
+    tables: {
+      squad_listings: "select,update,delete", discord_interaction_replays: "select,delete",
+      pending_previews: "select,delete", post_outbox: "select,update,delete",
+      post_receipts: "select,delete", cleanup_outbox: "select,insert,delete",
+      reconciliation_audit: "select,delete", phase3_preflight_runs: "select,insert,update"
+    },
+    sequence: []
+  }
+};
+
+async function installRuntimeRoles(passwords) {
+  const scripts = [
+    "supabase-schema", "storage-operations", "post-outbox", "cleanup-outbox",
+    "post-close-race", "manual-reconciliation", "expiry-outbox", "retention-maintenance", "requests/schema"
+  ];
+  await control.query("begin");
+  try {
+    await control.query("select pg_advisory_xact_lock(326292682)");
+    const initialized = (await control.query("select to_regclass('matchmaker_internal.phase3_preflight_runs') as marker")).rows[0].marker;
+    if (!initialized) {
+      for (const name of ["anon", "authenticated", "service_role", ...Object.keys(roles)]) {
+        const existing = await control.query("select 1 from pg_roles where rolname=$1", [name]);
+        if (existing.rowCount) fail("Unexpected role in new Phase 3 database");
+        await control.query("create role " + name + " nologin");
+      }
+      for (const name of scripts) {
+        let sql = await readFile("matchmaker/" + name + ".review.sql", "utf8");
+        sql = sql.replace(/^\\set ON_ERROR_STOP on\r?\n/m, "")
+          .replace(/^begin;\s*$/m, "").replace(/^commit;\s*$/m, "");
+        if (name === "requests/schema") {
+          const guard = "current_database() <> 'matchmaker_test'";
+          if (sql.split(guard).length !== 2) fail("Unexpected disposable SQL guard");
+          sql = sql.replace(guard, "current_database() <> 'den_matchmaker_phase3'");
+        }
+        await control.query(sql);
+      }
+      await control.query(`create table matchmaker_internal.phase3_preflight_runs(
+        singleton boolean primary key check(singleton), last_ok timestamptz not null,
+        cycles integer not null, removed integer not null);
+        alter table matchmaker_internal.phase3_preflight_runs enable row level security`);
+      for (const [role, perms] of Object.entries(roles)) {
+        await control.query("grant usage on schema " + internal + ", " + requests + " to " + role);
+        for (const [table, grants] of Object.entries(perms.tables)) {
+          await control.query("grant " + grants + " on " + internal + "." + table + " to " + role);
+          await control.query("create policy " + role + " on " + internal + "." + table +
+            " to " + role + " using (true) with check (true)");
+        }
+        for (const table of perms.sequence) {
+          const { rows } = await control.query("select pg_get_serial_sequence($1, 'id') as sequence", [internal + "." + table]);
+          const qualified = rows[0]?.sequence;
+          if (!/^matchmaker_internal\.[a-z_]+$/.test(qualified ?? "")) fail("Unexpected private sequence");
+          await control.query("grant usage, select on sequence " + qualified + " to " + role);
+        }
+        for (const table of ["preferences", "blocks", "drafts", "requests", "send_events", "notices"]) {
+          const grants = role === "phase3_ingress" ? "select,insert,update,delete" : "select,update,delete";
+          await control.query("grant " + grants + " on " + requests + "." + table + " to " + role);
+          await control.query("create policy " + role + " on " + requests + "." + table +
+            " to " + role + " using (true) with check (true)");
+        }
+        for (const [schema, names] of [[internal, perms.internal], [requests, perms.requests]]) {
+          const { rows } = await control.query(`select p.oid::regprocedure::text as signature
+            from pg_proc p join pg_namespace n on p.pronamespace=n.oid
+            where n.nspname=$1 and p.proname=any($2)`, [schema, names]);
+          if (rows.length !== names.length || rows.some(row => !row.signature.startsWith(schema + ".")))
+            fail("Unexpected function scope");
+          for (const { signature } of rows) {
+            await control.query("grant execute on function " + signature + " to " + role);
+          }
+        }
+      }
+    }
+    for (const [role, password] of Object.entries(passwords))
+      await control.query("alter role " + role + " login password '" + password + "'");
+    const { rows: [checks] } = await control.query(`select
+      has_function_privilege('phase3_ingress','matchmaker_internal.enqueue_post(bigint)','execute') as can_publish,
+      has_function_privilege('phase3_ingress','matchmaker_requests.cleanup()','execute') as ingress_can_purge,
+      has_function_privilege('phase3_maintenance','matchmaker_requests.cleanup()','execute') as worker_can_purge,
+      has_table_privilege('anon','matchmaker_requests.requests','select') as anon_can_read,
+      has_table_privilege('phase3_ingress','matchmaker_internal.phase3_preflight_runs','update') as ingress_can_edit_health`);
+    if (checks.can_publish || checks.ingress_can_purge || !checks.worker_can_purge ||
+        checks.anon_can_read || checks.ingress_can_edit_health)
+      fail("Role isolation check failed");
+    await control.query("commit");
+  } catch (error) {
+    await control.query("rollback");
+    throw error;
+  }
+}
+
+function invokeUrl(root, path) {
+  return new URL(path, root);
+}
+function signedPacket(keys, actor, interactionId, type = 2) {
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const body = JSON.stringify({
+    id: interactionId, guild_id: guild, type,
+    member: { user: { id: actor, username: "synthetic.tester" } },
+    data: { name: "squad", options: [{type: 1, name: "mine"}] }
+  });
+  return {method: "POST", body, headers: {"x-signature-timestamp": timestamp,
+    "x-signature-ed25519": sign(null, Buffer.from(timestamp + body), keys.privateKey).toString("hex")}};
+}
+
+async function waitForCycle(prior) {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const { rows: [status] } = await control.query("select cycles,removed from matchmaker_internal.phase3_preflight_runs");
+    if (status?.cycles > prior) return status;
+    await delay(3000);
+  }
+  fail("Native schedule did not complete within the bounded observation window");
+}
+
+try {
+  if (process.env.GITHUB_ACTIONS !== "true" ||
+      process.env.GITHUB_REPOSITORY !== "fierclioness/lioness-den-squad-finder" ||
+      process.env.GITHUB_REF !== ref || !process.env.NEON_API_KEY) fail("Unexpected execution context");
+  credential = process.env.NEON_API_KEY;
+  step = "exact Neon configuration and quota bounds";
+  const [{project}, {endpoints}, {databases}] = await Promise.all([
+    read(""), read("/endpoints"), read("/branches/" + branchId + "/databases")
+  ]);
+  const endpoint = endpoints?.[0];
+  const host = endpoint?.host;
+  const allocated = Date.parse(project?.created_at);
+  const start = Date.now();
+  const stop = start + 20 * 60 * 1000;
+  if (project?.id !== projectId || project.name !== "Den Matchmaker Phase 3" || project.region_id !== awsRegion ||
+      project.pg_version !== 18 || project.history_retention_seconds !== 0 ||
+      endpoints.length !== 1 || endpoint.id !== endpointId || endpoint.branch_id !== branchId ||
+      endpoint.autoscaling_limit_min_cu !== 0.25 || endpoint.autoscaling_limit_max_cu !== 0.25 ||
+      !/^ep-raspy-cherry-bc1x5cay\.[a-z0-9.-]+\.neon\.tech$/.test(host ?? "") ||
+      !Number.isFinite(allocated) || allocated > start || stop - allocated > 280 * 60 * 60 * 1000)
+    fail("Exact hosted preflight settings required");
+
+  step = "guarded migration and least-privilege runtime roles";
+  const owner = databases.find(item => item.name === database)?.owner_name;
+  if (!/^[a-z_][a-z_0-9]*$/.test(owner ?? "")) fail("Expected a private database owner");
+  const q = new URLSearchParams({branch_id: branchId, endpoint_id: endpointId, database_name: database, role_name: owner});
+  const uri = new URL((await read("/connection_uri?" + q)).uri);
+  if (uri.protocol !== "postgresql:" || uri.hostname !== host || uri.username !== owner || uri.pathname !== "/" + database)
+    fail("Refusing an unexpected database URI");
+  uri.searchParams.set("sslmode", "verify-full");
+  control = new Client({connectionString: uri.toString(), statement_timeout: 7000, connectionTimeoutMillis: 5000});
+  await control.connect();
+  const {rows: [server]} = await control.query("select current_database() as db, current_setting('server_version_num')::int as version");
+  if (server.db !== database || server.version < 180000 || server.version >= 190000) fail("Wrong database server");
+  const passwords = Object.fromEntries(Object.keys(roles).map(role => [role, randomBytes(32).toString("hex")]));
+  await installRuntimeRoles(passwords);
+  console.log("PASS: isolated PostgreSQL 18 migration and separate runtime privileges.");
+  const dbEnv = role => {
+    const scoped = new URL(uri);
+    scoped.username = role;
+    scoped.password = passwords[role];
+    return { DATABASE_URL: scoped.toString(), DATABASE_URL_UNPOOLED: scoped.toString(),
+      PHASE3_ENDPOINT_HOST: host, PHASE3_CLOSES_AT: stop };
+  };
+
+  step = "synthetic HTTPS deployment, timing and private access";
+  const keys = generateKeyPairSync("ed25519");
+  const publicKey = keys.publicKey.export({format:"der",type:"spki"}).subarray(-32).toString("hex");
+  const ingressEnv = {...dbEnv("phase3_ingress"), PHASE3_FUNCTION: "ingress", PHASE3_TEST_PUBLIC_KEY: publicKey,
+    PHASE3_ALLOCATED_AT: allocated, PHASE3_OPENS_AT: start, PHASE3_INGRESS_ENABLED: "true"};
+  rollbackIngress = () => deploy(ingress, {...ingressEnv, PHASE3_INGRESS_ENABLED: "false"});
+  const root = deploy(ingress, ingressEnv);
+  const began = performance.now();
+  const response = await fetch(invokeUrl(root, "/interactions"), {
+    ...signedPacket(keys, a, "100000000000000090"), redirect: "error", signal: AbortSignal.timeout(5000)
+  });
+  const elapsed = Math.round(performance.now() - began);
+  const body = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(body.data.flags, 64);
+  assert.match(body.data.content, /active gaming listing/i);
+  assert.ok(elapsed < 3000);
+  const denied = await fetch(invokeUrl(root, "/interactions"), {
+    ...signedPacket(keys, "100000000000000003", "100000000000000091"), signal: AbortSignal.timeout(4000)
+  });
+  const blocked = await denied.json();
+  assert.equal(blocked.data.flags, 64);
+  assert.match(blocked.data.content, /authorized testers/);
+  const unsigned = await fetch(invokeUrl(root, "/interactions"), {method: "POST", body:"{}", signal: AbortSignal.timeout(4000)});
+  assert.equal(unsigned.status, 401);
+  console.log("PASS: fresh synthetic ingress launched and returned a private reply in " + elapsed + " ms. Outsider and unsigned requests denied.");
+
+  step = "native scheduled cleanup and safe rollback";
+  const workerEnv = {...dbEnv("phase3_maintenance"), PHASE3_FUNCTION: "maintenance"};
+  deploy(worker, {...workerEnv, PHASE3_TRIGGER_ID: "trigger-unconfigured"});
+  const listed = neon(["triggers", "list"]);
+  const owned = (listed.triggers ?? listed).filter(trigger => trigger.name === scheduleName);
+  if (owned.length > 1) fail("Duplicate synthetic schedules");
+  if (owned.length === 1) {
+    triggerId = owned[0].trigger_id ?? owned[0].id;
+  } else {
+    const made = neon(["triggers","create","--function-slug",worker,"--name",scheduleName,"--cron","* * * * *",
+      "--function-path","/schedule","--enabled","false"]);
+    triggerId = (made.trigger ?? made).trigger_id ?? (made.trigger ?? made).id;
+  }
+  if (!/^trigger-[a-z0-9-]+$/.test(triggerId ?? "")) fail("Malformed schedule ID");
+  neon(["triggers","update",triggerId,"--enabled","false"]);
+  const maintenance = deploy(worker, {...workerEnv, PHASE3_TRIGGER_ID: triggerId});
+  const unauthenticated = await fetch(invokeUrl(maintenance, "/schedule"), {method: "POST", body:"{}",
+    signal: AbortSignal.timeout(4000)});
+  assert.equal(unauthenticated.status, 401);
+
+  await control.query("delete from matchmaker_requests.requests where sender=$1 and recipient=$2", [a,b]);
+  const { rows: initial } = await control.query(`insert into matchmaker_requests.requests
+     (sender,recipient,sender_username,recipient_username,listing_reference,game,platform,preset,status,created_at,expires_at,resolved_at)
+     values ($1,$2,'sample_sender','sample_recipient',gen_random_uuid(),'COD TEST','Xbox',0,
+       'accepted',clock_timestamp()-interval '80 hours',clock_timestamp()-interval '78 hours',clock_timestamp()-interval '73 hours'),
+     ($1,$2,'sample_sender','sample_recipient',gen_random_uuid(),'COD TEST','Xbox',0,
+       'accepted',clock_timestamp()-interval '3 hours',clock_timestamp()-interval '1 hour',clock_timestamp()-interval '1 hour')
+     returning id`, [a,b]);
+  const before = (await control.query("select cycles from matchmaker_internal.phase3_preflight_runs")).rows[0]?.cycles ?? 0;
+  neon(["triggers","update",triggerId,"--enabled","true"]);
+  const first = await waitForCycle(before);
+  const retained = (await control.query("select id from matchmaker_requests.requests where sender=$1 and recipient=$2", [a,b])).rows;
+  assert.deepEqual(retained.map(row => row.id), [initial[1].id]);
+  console.log("PASS: native schedule purged the expired connection and preserved the in-window connection.");
+
+  neon(["triggers","update",triggerId,"--enabled","false"]);
+  const paused = rollbackIngress();
+  const unavailable = await fetch(invokeUrl(paused, "/interactions"), {
+    ...signedPacket(keys, a, "100000000000000092"), signal: AbortSignal.timeout(5000)
+  });
+  assert.equal(unavailable.status, 503);
+  rollbackIngress = null;
+  deploy(worker, {...workerEnv, PHASE3_TRIGGER_ID: triggerId, PHASE3_SIMULATE_DEPARTURE: "true"});
+  neon(["triggers","update",triggerId,"--enabled","true"]);
+  const next = await waitForCycle(first.cycles);
+  assert.equal(next.removed, 1);
+  const remaining = await control.query("select 1 from matchmaker_requests.requests where sender=$1 and recipient=$2", [a,b]);
+  assert.equal(remaining.rowCount, 0);
+  console.log("PASS: signed ingress was paused while the redeployed worker recovered and cleaned up a simulated departure.");
+} catch (error) {
+  failed = true;
+  console.error("Phase 3 stopped during " + step + ".");
+  if (error && /^[0-9A-Z]{5}$/.test(error.code ?? "")) console.error("PostgreSQL status " + error.code + ".");
+} finally {
+  if (triggerId) {
+    try {
+      neon(["triggers","update",triggerId,"--enabled","false"]);
+      console.log("PASS: temporary synthetic schedule disabled after the run.");
+    } catch { failed = true; console.error("Synthetic schedule disable was not confirmed. The hard runtime cutoff still applies."); }
+  }
+  if (rollbackIngress) {
+    try { rollbackIngress(); }
+    catch { failed = true; console.error("Ingress disable was not confirmed. The hard runtime cutoff still applies."); }
+  }
+  if (control) await control.end().catch(() => {});
+  if (failed) process.exitCode = 1;
+}
