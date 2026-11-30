@@ -49,14 +49,14 @@ test("end-to-end signed mock interaction: preview, owner confirm, list, close",a
  assert.equal(first.data.flags,64);
  assert.deepEqual(first.data.allowed_mentions,{parse:[]});
  assert.equal(first.data.components[0].components.length,2);
- assert.equal(first.data.components[0].components[0].label,"Save to /squad list");
- assert.match(first.data.content,/other Matchmaker users can see/);
- assert.match(first.data.content,/Nothing has been posted/);
+ assert.deepEqual(first.data.components[0].components.map(button=>button.label),["Save My Listing","Cancel"]);
+ assert.match(first.data.content,/Only authorized Matchmaker users can view them/);
+ assert.match(first.data.content,/Nothing will be posted/);
  const confirm=first.data.components[0].components[0].custom_id;
  const stolen=await (await handle(request(button(other,confirm)))).json();
  assert.match(stolen.data.content,/could not complete/i);
  const confirmed=await (await handle(request(button(member,confirm)))).json();
- assert.match(confirmed.data.content,/Nothing was posted/);
+ assert.match(confirmed.data.content,/Nothing has been posted/);
  assert.equal(confirmed.data.flags,64);
  const duplicate=await (await handle(request(button(member,confirm)))).json();
  assert.match(duplicate.data.content,/could not complete/i);
@@ -65,7 +65,7 @@ test("end-to-end signed mock interaction: preview, owner confirm, list, close",a
  assert.deepEqual(listings.data.allowed_mentions,{parse:[]});
  assert.doesNotMatch(listings.data.content,/1418199180287148073/);
  assert.match((await (await handle(request(cmd(member,"close")))).json()).data.content,/closed/);
- assert.match((await (await handle(request(cmd(member,"list")))).json()).data.content,/No active/);
+ assert.match((await (await handle(request(cmd(member,"list")))).json()).data.content,/No gaming listings are available/);
 });
 test("cancelled preview never confirms and wrong guild cannot dispatch",async()=>{
  const handle=system();
@@ -89,11 +89,11 @@ test("signed case-altered CANCEL cannot silently confirm an opted-in listing",as
  const response=await (await handle(request(button(member,altered)))).json();
  assert.equal(response.data.flags,64);
  assert.match(response.data.content,/Button no longer available/);
- assert.match((await (await handle(request(cmd(member,"list")))).json()).data.content,/No active listings/);
+ assert.match((await (await handle(request(cmd(member,"list")))).json()).data.content,/No gaming listings are available/);
  // The unmodified cancel button remains usable, proving no confirmation consumed the preview.
  const cancelled=await (await handle(request(button(member,cancelId)))).json();
  assert.match(cancelled.data.content,/cancelled/);
- assert.match((await (await handle(request(cmd(member,"list")))).json()).data.content,/No active listings/);
+ assert.match((await (await handle(request(cmd(member,"list")))).json()).data.content,/No gaming listings are available/);
 });
 
 test("concurrent identical signed interaction is dispatched exactly once",async()=>{
@@ -110,11 +110,11 @@ test("concurrent identical signed interaction is dispatched exactly once",async(
 
 // Offline signed end-to-end containment of stored preference text. This is
 // NOT a real Discord-client latency test or authorization to enable posting.
-test("signed private list response keeps whole escaped rows and visible omissions",async()=>{
+test("signed private preview and browse fit Discord limits with maximum-length escaped preferences",async()=>{
  const long={...draft,game:"*".repeat(55),availability:"_".repeat(70)};
  const rows=Array.from({length:10},()=>({...long}));
  const store={
-  prepare:async()=>null,confirm:async()=>null,cancel:async()=>false,
+  prepare:async()=>({token:"11111111-1111-4111-8111-111111111111"}),confirm:async()=>null,cancel:async()=>false,
   mine:async()=>null,list:async()=>rows,close:async()=>false
  };
  const handle=makeMatchmakerHttpHandler({
@@ -122,6 +122,16 @@ test("signed private list response keeps whole escaped rows and visible omission
   allowedTesterIds:new Set([member.user.id]),claimReplay:async()=>true,
   dispatch:makeMatchmakerDispatcher({store})
  });
+ const options=Object.entries(long).map(([name,value])=>({name,value}));
+ const preview=await (await handle(request(cmd(member,"create",options)))).json();
+ assert.equal(preview.data.flags,64);
+ assert.ok(preview.data.content.length<=1850);
+ assert.match(preview.data.content,/no automatic DMs will be sent/);
+ assert.equal(preview.data.components[0].components.length,2);
+ for(const button of preview.data.components[0].components){
+  assert.ok(button.label.length<=80);
+  assert.ok(button.custom_id.length<=100);
+ }
  const response=await handle(request(cmd(member,"list")));
  const body=await response.json();
  assert.equal(response.status,200);
@@ -129,6 +139,6 @@ test("signed private list response keeps whole escaped rows and visible omission
  assert.equal(body.data.flags,64);
  assert.deepEqual(body.data.allowed_mentions,{parse:[]});
  assert.ok(body.data.content.length<=1800);
- assert.match(body.data.content,/Additional listings omitted to fit the response limit\.$/);
+ assert.match(body.data.content,/More active listings are available/);
  assert.match(body.data.content,/\\\*\\\*\\\*/);
 });

@@ -16,27 +16,46 @@ function setup(){
 test("preview is private and confirms only when owner clicks",async()=>{
  const dispatch=setup(),opts=Object.entries(draft).map(([name,value])=>({name,value}));
  const p=await dispatch(command(actor,"create",opts));
- assert.match(p.content,/Nothing has been posted/);
- assert.match(p.content,/other Matchmaker users can see/);
- assert.match(p.content,/No #squad-up post or automatic DMs/);
+ assert.match(p.content,/Ready to find your next gaming buddy/);
+ assert.match(p.content,/Only authorized Matchmaker users can view them/);
+ assert.match(p.content,/Nothing will be posted in #squad-up, and no automatic DMs will be sent/);
  assert.doesNotMatch(p.content,/Reply in #squad-up/);
- assert.equal(p.buttons[0].label,"Save to /squad list");
- assert.deepEqual(p.buttons.map(x=>x.action),["confirm","cancel"]);
- assert.match((await dispatch(command(actor,"list"))).content,/No active/);
+ assert.deepEqual(p.buttons.map(x=>[x.action,x.label]),[["confirm","Save My Listing"],["cancel","Cancel"]]);
+ assert.match((await dispatch(command(actor,"list"))).content,/No gaming listings are available/);
  const id="mm:confirm:"+p.buttons[0].token+":private";
  await assert.rejects(dispatch(click(stranger,id)),/not yours/);
- assert.match((await dispatch(click(actor,id))).content,/Nothing was posted/);
+ const saved=await dispatch(click(actor,id));
+ assert.match(saved.content,/Your gaming listing is saved/);
+ assert.match(saved.content,/Only authorized Matchmaker users can view them/);
+ assert.match(saved.content,/Use \/squad mine/);
+ assert.match(saved.content,/Nothing has been posted in #squad-up/);
  await assert.rejects(dispatch(click(actor,id)),/used/);
- assert.match((await dispatch(command(actor,"list"))).content,/Call of Duty/);
- assert.doesNotMatch((await dispatch(command(actor,"list"))).content,/1418199180287148073/);
- assert.match((await dispatch(command(actor,"close"))).content,/closed/);
+ const mine=await dispatch(command(actor,"mine")), listings=await dispatch(command(actor,"list"));
+ const preferences=[
+  "🎮 Game: Call of Duty","🕹️ Platform: Xbox","✨ Vibe: Casual",
+  "🎧 Mic: Optional","🕒 Availability: Saturday evening (ET)"
+ ].join("\n");
+ for(const response of [p,mine,listings]){
+  assert.ok(response.content.includes(preferences),"Every preference should appear in the same format");
+  assert.doesNotMatch(response.content,/1418199180287148073/);
+ }
+ assert.match(mine.content,/👑 MY GAMING LISTING\n\n🟢 Active/);
+ assert.match(mine.content,/Use \/squad close/);
+ assert.match(listings.content,/FIND YOUR SQUAD/);
+ assert.match(listings.content,/\*\*1 active listing\*\*/);
+ assert.match(listings.content,/Great company/);
+ const closed=await dispatch(command(actor,"close"));
+ assert.match(closed.content,/Your gaming listing is closed/);
+ assert.match(closed.content,/removed from \/squad list/);
+ assert.match((await dispatch(command(actor,"mine"))).content,/don't have an active gaming listing right now/);
 });
 test("cancel invalidates token, no listing is created",async()=>{
  const dispatch=setup(),opts=Object.entries(draft).map(([name,value])=>({name,value}));
  const p=await dispatch(command(actor,"create",opts)),token=p.buttons[0].token;
- assert.match((await dispatch(click(actor,"mm:cancel:"+token+":private"))).content,/cancelled/);
+ assert.equal((await dispatch(click(actor,"mm:cancel:"+token+":private"))).content,
+  "Preview cancelled! Nothing was saved or posted. 💕");
  await assert.rejects(dispatch(click(actor,"mm:confirm:"+token+":private")),/not yours/);
- assert.match((await dispatch(command(actor,"list"))).content,/No active/);
+ assert.match((await dispatch(command(actor,"list"))).content,/No gaming listings are available/);
 });
 
 test("case-altered cancel or confirm button actions never trigger storage mutations",async()=>{
@@ -132,7 +151,7 @@ test("rejects numeric or boxed Discord actor IDs before any private storage acce
   );
  }
  assert.equal(reads,0);
- assert.match((await dispatch(command(actor,"mine"))).content,/no active listing/);
+ assert.match((await dispatch(command(actor,"mine"))).content,/don't have an active gaming listing/);
  assert.equal(reads,1,"The original exact string identity remains accepted");
 });
 
@@ -169,8 +188,9 @@ test("mine and list escape user Markdown in private output",async()=>{
  for(const name of ["mine","list"]){
   const text=(await dispatch(command(actor,name))).content;
   assert.match(text,/\\\*\\\*Team\\\*\\\*/);
-  if(name==="list")assert.match(text,/\\\|\\\|spoiler\\\|\\\|/);
-  assert.doesNotMatch(text,/\n.*\n.*#urgent/);
+  assert.match(text,/\\\|\\\|spoiler\\\|\\\|/);
+  assert.match(text,/\\#urgent/);
+  assert.doesNotMatch(text,/(^|[^\\])#urgent/);
  }
 });
 test("list explicitly notes omissions rather than truncating long escaped rows",async()=>{
@@ -183,17 +203,27 @@ test("list explicitly notes omissions rather than truncating long escaped rows",
  const dispatch=makeMatchmakerDispatcher({store});
  const result=await dispatch(command(actor,"list"));
  assert.ok(result.content.length<=1800,"Response must fit the private HTTP adapter budget");
- assert.match(result.content,/Additional listings omitted to fit the response limit\.$/);
+ assert.match(result.content,/\*\*10 active listings\*\*/);
+ assert.match(result.content,/More active listings are available/);
  assert.match(result.content,/\\\*\\\*\\\*/);
- assert.ok(result.content.split("\n").length<12,"Oversized list should omit whole rows");
+ const blocks=result.content.split("\n\n").filter(block=>block.startsWith("🎮 Game:"));
+ assert.ok(blocks.length>0&&blocks.length<10);
+ for(const block of blocks){
+  assert.equal(block.split("\n").length,5,"Oversized list should omit whole preference blocks");
+  assert.match(block,/ \(ET\)$/);
+ }
 });
 test("invalid legacy stored rows fail closed in mine and list",async()=>{
- const invalid={...draft,game:"Trusted\u202eFake notice"};
- const store={
-  prepare:async()=>null,confirm:async()=>null,cancel:async()=>false,
-  close:async()=>false,mine:async()=>invalid,list:async()=>[invalid]
- };
- const dispatch=makeMatchmakerDispatcher({store});
- await assert.rejects(dispatch(command(actor,"mine")),/Unsafe invisible/);
- await assert.rejects(dispatch(command(actor,"list")),/Unsafe invisible/);
+ for(const [field,value] of Object.entries({
+  game:"Trusted\u202eFake notice",platform:"",vibe:"",mic:"",timezone:"",availability:""
+ })){
+  const invalid={...draft,[field]:value};
+  const store={
+   prepare:async()=>null,confirm:async()=>null,cancel:async()=>false,
+   close:async()=>false,mine:async()=>invalid,list:async()=>[invalid]
+  };
+  const dispatch=makeMatchmakerDispatcher({store});
+  await assert.rejects(dispatch(command(actor,"mine")),/Unsafe invisible|Invalid selection|Text missing/);
+  await assert.rejects(dispatch(command(actor,"list")),/Unsafe invisible|Invalid selection|Text missing/);
+ }
 });

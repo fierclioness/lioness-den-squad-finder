@@ -110,7 +110,7 @@ test("declared oversized payload is rejected before reading or storing any repla
 
 test("preview buttons bind publishing consent to the exact button identifiers",async()=>{
  const token="11111111-1111-4111-8111-111111111111";
- for(const [label,mode] of [["Save to /squad list","private"],["Post to #squad-up","public"]]){
+ for(const [label,mode] of [["Save My Listing","private"],["Post to #squad-up","public"]]){
   const handle=fixture({enabled:true,dispatch:async()=>({
    content:"Review",buttons:[{action:"confirm",token,label},{action:"cancel",token,label:"Cancel"}]
   })});
@@ -118,6 +118,7 @@ test("preview buttons bind publishing consent to the exact button identifiers",a
   assert.equal(res.status,200);
   const body=await res.json();
   assert.equal(body.data.flags,64);
+  assert.equal(body.data.components[0].components[0].label,label);
   assert.equal(body.data.components[0].components[0].custom_id,"mm:confirm:"+token+":"+mode);
   assert.equal(body.data.components[0].components[1].custom_id,"mm:cancel:"+token+":"+mode);
  }

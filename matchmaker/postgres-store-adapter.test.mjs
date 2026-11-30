@@ -86,7 +86,7 @@ test("dispatcher interoperates with SQL adapter without publishing",async()=>{
  const create=await dispatch({...actor,type:2,data:{name:"squad",options:[{name:"create",options:fields}]}});
  assert.equal(create.buttons[0].token,token);
  const response=await dispatch({...actor,type:3,data:{custom_id:"mm:confirm:"+token+":private"}});
- assert.match(response.content,/Nothing was posted/);
+ assert.match(response.content,/Nothing has been posted/);
 });
 
 test("private confirmation cannot be retroactively posted when worker starts",async()=>{

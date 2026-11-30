@@ -45,20 +45,25 @@ try {
  let body=await (await handle(signed(cmd(member,"create",createOptions)))).json();
  assert.equal(body.data.flags,64);assert.deepEqual(body.data.allowed_mentions,{parse:[]});
  assert.equal(body.data.components?.[0]?.components?.length,2);
+ assert.equal(body.data.components[0].components[0].label,"Save My Listing");
  const confirm=body.data.components[0].components[0].custom_id;
  const forged=await (await handle(signed(click(stranger,confirm)))).json();
  assert.match(forged.data.content,/could not complete/i);
- assert.match((await (await handle(signed(click(member,confirm)))).json()).data.content,/Nothing was posted or queued/);
+ assert.match((await (await handle(signed(click(member,confirm)))).json()).data.content,/Nothing has been posted in #squad-up/);
  const ownerQueue=(await client.query("select count(*)::int as n from matchmaker_internal.post_outbox o join matchmaker_internal.squad_listings s on o.listing_id=s.id where s.owner_discord_id=$1",[member.user.id])).rows[0];
  assert.equal(ownerQueue.n,0,"Signed private confirmation must not enqueue a future public post");
  assert.match((await (await handle(signed(click(member,confirm)))).json()).data.content,/could not complete/i);
- body=await (await handle(signed(cmd(member,"mine")))).json();
- assert.match(body.data.content,/Call of Duty/);
- body=await (await handle(signed(cmd(member,"list")))).json();
- assert.match(body.data.content,/Call of Duty/);
- assert.doesNotMatch(body.data.content,/1418199180287148081/);
+ for(const name of ["mine","list"]){
+  body=await (await handle(signed(cmd(member,name)))).json();
+  assert.equal(body.data.flags,64);
+  for(const line of [
+   "🎮 Game: Call of Duty","🕹️ Platform: Xbox","✨ Vibe: Casual",
+   "🎧 Mic: Optional","🕒 Availability: Friday evening (ET)"
+  ]) assert.ok(body.data.content.includes(line),name+" should display "+line);
+  assert.doesNotMatch(body.data.content,/1418199180287148081/);
+ }
  assert.match((await (await handle(signed(cmd(member,"close")))).json()).data.content,/closed/);
- assert.match((await (await handle(signed(cmd(member,"mine")))).json()).data.content,/no active/i);
+ assert.match((await (await handle(signed(cmd(member,"mine")))).json()).data.content,/don't have an active gaming listing/);
  const cancelPreview=await (await handle(signed(cmd(stranger,"create",createOptions)))).json();
  const tokenConfirm=cancelPreview.data.components[0].components[0].custom_id;
  const tokenCancel=cancelPreview.data.components[0].components[1].custom_id;

@@ -68,19 +68,36 @@ export function closeListing(listing, requesterId, nowMs = Date.now()) {
 export function activeListings(listings, nowMs = Date.now()) {
   return listings.filter(item => item.status === "active" && item.expiresAt > nowMs);
 }
-export function formatPreview(listing,{publishingEnabled=false}={}) {
-  if(typeof publishingEnabled!=="boolean")throw Error("Invalid preview publishing mode");
+export function formatGamingPreferences(listing) {
+  // Validate stored values as well as new drafts before displaying them.
   const d = validateDraft(listing);
   return [
-    "👑 THE LIONESS DEN | SQUAD MATCHMAKER",
     "🎮 Game: " + escapeDiscordDisplay(d.game),
     "🕹️ Platform: " + escapeDiscordDisplay(d.platform),
     "✨ Vibe: " + escapeDiscordDisplay(d.vibe),
     "🎧 Mic: " + escapeDiscordDisplay(d.mic),
-    "🕒 Availability: " + escapeDiscordDisplay(d.availability) + " (" + escapeDiscordDisplay(d.timezone) + ")",
-    "",
-    publishingEnabled
-      ? "Only after you confirm, the bot may post this request in #squad-up. No pressure, no automatic DMs. 💕"
-      : "After you save, only /squad list shows these preferences. No pressure. No #squad-up post or automatic DMs. 💕"
+    "🕒 Availability: " + escapeDiscordDisplay(d.availability) + " (" + escapeDiscordDisplay(d.timezone) + ")"
   ].join("\n");
+}
+export function formatPreview(listing,{publishingEnabled=false}={}) {
+  if(typeof publishingEnabled!=="boolean")throw Error("Invalid preview publishing mode");
+  const heading = "👑 THE LIONESS DEN | SQUAD MATCHMAKER";
+  const preferences = formatGamingPreferences(listing);
+  if(publishingEnabled){
+    return [
+      heading,
+      preferences,
+      "",
+      "Only after you confirm, the bot may post this request in #squad-up. No pressure, no automatic DMs. 💕"
+    ].join("\n");
+  }
+  return [
+    heading,
+    "Ready to find your next gaming buddy? 🎮",
+    "Check your preferences below before saving.",
+    preferences,
+    "Once saved, your gaming preferences will appear in /squad list. Only authorized Matchmaker users can view them.",
+    "Nothing will be posted in #squad-up, and no automatic DMs will be sent.",
+    "No pressure. Just good vibes and great gaming! 💕"
+  ].join("\n\n");
 }

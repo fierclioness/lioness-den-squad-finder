@@ -119,9 +119,11 @@ export function makeMatchmakerHttpHandler({publicKeyHex,claimReplay,dispatch,ena
        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(b.token)) &&
       result.buttons[0].token===result.buttons[1].token) {
      const token=result.buttons[0].token;
+     const publicConsent=result.buttons[0].label==="Post to #squad-up";
+     const mode=publicConsent?"public":"private";
      output.data.components=[{type:1,components:[
-       {type:2,style:3,label:result.buttons[0].label==="Post to #squad-up"?"Post to #squad-up":"Save to /squad list",custom_id:"mm:confirm:"+token+":"+(result.buttons[0].label==="Post to #squad-up"?"public":"private")},
-       {type:2,style:2,label:"Cancel",custom_id:"mm:cancel:"+token+":"+(result.buttons[0].label==="Post to #squad-up"?"public":"private")}
+       {type:2,style:3,label:publicConsent?"Post to #squad-up":"Save My Listing",custom_id:"mm:confirm:"+token+":"+mode},
+       {type:2,style:2,label:"Cancel",custom_id:"mm:cancel:"+token+":"+mode}
      ]}];
    }
    return json(output);

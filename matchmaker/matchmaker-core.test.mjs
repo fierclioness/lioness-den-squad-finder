@@ -34,8 +34,8 @@ test("reject malformed and dangerous values",()=>{
 
 test("consent-aware preview never suggests public chat for private-only drafts",()=>{
  const privateText=formatPreview(draft);
- assert.match(privateText,/only \/squad list shows these preferences/);
- assert.match(privateText,/No #squad-up post/);
+ assert.match(privateText,/appear in \/squad list. Only authorized Matchmaker users can view them/);
+ assert.match(privateText,/Nothing will be posted in #squad-up/);
  assert.doesNotMatch(privateText,/Reply in #squad-up/);
  const publicText=formatPreview(draft,{publishingEnabled:true});
  assert.match(publicText,/Only after you confirm/);
@@ -79,5 +79,5 @@ test("private preview escapes Markdown layout while retaining user text and emoj
  assert.match(preview,/\\\[join\\\]\\\(spoof\\\)/);
  assert.match(preview,/\\\|\\\|hidden\\\|\\\|/);
  assert.match(preview,/🎮/);
- assert.match(preview,/Only|only/);
+ assert.match(preview,/Only authorized Matchmaker users/);
 });

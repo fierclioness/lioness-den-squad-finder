@@ -34,10 +34,10 @@ try {
   assert.equal(postQueue.n,0,"A privately saved request must never enter the public queue");
   assert.match(confirmed.listingId,/^\d+$/);
   const mine=await store.mine(actor);
-  assert.equal(mine.game,"Call of Duty");
-  assert.equal(mine.vibe,"Casual");
+  const {expiresAt,...savedPreferences}=mine;
+  assert.deepEqual(savedPreferences,draft);
   const list=await store.list(actor);
-  assert.ok(list.some(item=>item.game==="Call of Duty"&&item.platform==="Xbox"));
+  assert.ok(list.some(item=>Object.entries(draft).every(([key,value])=>item[key]===value)));
   assert.ok(list.every(item=>!Object.hasOwn(item,"owner_discord_id")));
   await assert.rejects(store.confirm(actor,preview.token),/Preview unavailable/);
   assert.equal(await store.close(actor),true);
