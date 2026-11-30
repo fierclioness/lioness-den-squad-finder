@@ -16,9 +16,13 @@ permissions:
 jobs:
   postgres-smoke:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: [17, 18]
     services:
       postgres:
-        image: postgres:17
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_PASSWORD: testonly
           POSTGRES_DB: matchmaker_test

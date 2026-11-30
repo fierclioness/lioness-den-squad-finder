@@ -147,7 +147,7 @@ The owner approved one owner-controlled Neon Free account and one dedicated proj
 
 ### Project and quota checks
 
-Use one dedicated project with one PostgreSQL 17 compute. Confirm the organization is on Free, there is no payment method or upgrade, HTTP Functions and scheduled triggers are available, and the compute minimum and maximum can both be held at 0.25 CU. If a required capability would require paid capacity, stop for review. Use no project copies, additional computes, paid add-ons, or GitHub organization-wide integration. Record the project allocation time so the budget includes preflight and idle periods.
+Use one dedicated project with one PostgreSQL compute. The Neon Console requires PostgreSQL 18 for Functions on this project, so test on both PostgreSQL 17 and 18. Confirm the organization is on Free, there is no payment method or upgrade, HTTP Functions and scheduled triggers are available, and the compute minimum and maximum can both be held at 0.25 CU. If a required capability would require paid capacity, stop for review. Use no project copies, additional computes, paid add-ons, or GitHub organization-wide integration. Record the project allocation time so the budget includes preflight and idle periods.
 
 The offline ingress adapter rejects a configuration that would admit activity beyond 70 of the 100 monthly database CU-hours under the conservative assumption that allocation stays continuously active from creation at 0.25 CU. It limits an activity window to seven days. At the cutoff, ingress returns HTTP 503 without consulting PostgreSQL. Maintenance runs on its own schedule and has a separate gate for DM delivery. The 30 CU-hour reserve includes 73 hours (18.25 CU-hours) for cleanup of the final accepted connections through the next scheduled cycle and 11.75 CU-hours of operating margin. Five-minute maintenance can keep the database warm, so do not count on idle savings. The cutoff is meaningful only with the verified single-compute cap and correct allocation time.
 
@@ -162,3 +162,9 @@ Monitor the actual compute, storage, public transfer and function meters before 
 5. Rehearse rollback. Pause ingress and opt-in delivery, retire outstanding notices, keep retention and membership checks active, and redeploy the reviewed revision from Git. Confirm that old notices cannot send after rollback. Document actual usage and restore proof before requesting launch approval.
 
 The new adapters and tests are branch-only preparation. They do not provision or deploy anything and are not proof of hosted timing, scheduler behavior, billing settings or retention.
+
+### Neon project provisioning — November 30, 2026 ET
+
+Verified in the owner's Neon Console: the organization is on Free and began with no projects. Created one project, **Den Matchmaker Phase 3**, with PostgreSQL **18** in AWS US East 1 (N. Virginia). The pg17 creation form explicitly said Functions requires pg18. Only Postgres and Functions were selected. The project’s one compute read back as **0.25 CU** fixed, with the Free plan’s five-minute scale-to-zero. The project history window read back at **0h** after Save. This was set before importing schema or synthetic data. No payment method or upgrade was used. This project is separate from Den Missions 2.0, the live Discord server and Supabase staging v24. The new project's default Neon branch is labeled `production` by Neon and belongs only to the synthetic project.
+
+The branch Functions dashboard is available and points to CLI deployment. Checkout and PostgreSQL compatibility checks use the disposable GitHub Actions database only. Hosted testing starts after PostgreSQL 18 compatibility is confirmed and the project deployment is authenticated and isolated.
