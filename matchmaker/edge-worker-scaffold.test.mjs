@@ -31,9 +31,11 @@ test("Discord interaction webhook stays isolated from the scheduler and bot-owne
  ])assert.doesNotMatch(webhook,unsafe,"Signed Discord ingress must never load privileged scheduler or bot worker code");
  assert.match(webhook,/makeMatchmakerServer/);
  assert.match(webhook,/DEN_MATCHMAKER_COMMANDS_ENABLED/);
- assert.match(webhook,/DEN_MATCHMAKER_TEST_ENQUEUE_ENABLED/);
- assert.match(webhook,/publishingRequested&&enabled&&testerAllowlistValid&&allowedTesterIds\.size===1/);
- assert.match(webhook,/\(!publishingRequested\|\|publishingEnabled\)/);
+ assert.match(webhook,/resolveStagingTesterId\(Deno\.env\.get\("DEN_MATCHMAKER_TESTER_IDS"\)\)/);
+ assert.match(webhook,/new Set\(testerId===null\?\[\]:\[testerId\]\)/);
+ assert.match(webhook,/\(!enabled\|\|testerId!==null\)/);
+ assert.match(webhook,/publishingEnabled:false/);
+ assert.doesNotMatch(webhook,/DEN_MATCHMAKER_TEST_ENQUEUE_ENABLED|confirm_and_enqueue/);
 });
 test("JWT bypass is scoped only to the named-secret worker, never the Discord webhook",()=>{
  const config=readFileSync(new URL("../supabase/config.toml",import.meta.url),"utf8");

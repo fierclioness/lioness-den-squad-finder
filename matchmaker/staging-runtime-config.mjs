@@ -6,6 +6,12 @@ const STAGING_REF="tcxktyqywsqafnyxhpgy";
 const STAGING_ORIGIN="https://"+STAGING_REF+".supabase.co";
 const DEN_MISSIONS_PRODUCTION_REF="cpjcjcxinhjusosaguyi";
 
+/** @param {string | undefined} value */
+export function resolveStagingTesterId(value){
+ const testerId=value?.trim();
+ return testerId && /^\d{15,22}$/.test(testerId) ? testerId : null;
+}
+
 // A fallback SUPABASE_DB_URL is supplied automatically, not manually reviewed.
 // Refuse opaque addresses that could silently route even a staging Edge
 // function to an unrelated database. An explicitly provided private proxy

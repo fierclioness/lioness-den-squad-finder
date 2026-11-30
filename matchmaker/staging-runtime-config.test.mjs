@@ -1,7 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {resolvePrivateDatabaseUrl} from "./staging-runtime-config.mjs";
+import {resolvePrivateDatabaseUrl,resolveStagingTesterId} from "./staging-runtime-config.mjs";
 const read=values=>key=>values[key];
+
+test("staging accepts one exact Discord account ID",()=>{
+ const ownerId="123456789012345678";
+ assert.equal(resolveStagingTesterId(ownerId),ownerId);
+ assert.equal(resolveStagingTesterId(" "+ownerId+" "),ownerId);
+ for(const value of [
+  undefined,"","  ","FiercLioness",`${ownerId},`,`${ownerId},${ownerId}`,
+  `${ownerId},234567890123456789`,`${ownerId} 234567890123456789`
+ ]){
+  assert.equal(resolveStagingTesterId(value),null);
+ }
+});
+
 test("staging uses Supabase's automatic server-only DB URL",()=>{
  const url="postgresql://postgres:placeholder@db.tcxktyqywsqafnyxhpgy.supabase.co/postgres";
  assert.equal(resolvePrivateDatabaseUrl(read({
