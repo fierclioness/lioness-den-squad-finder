@@ -92,8 +92,8 @@ try{
   const policy=(await query("select count(*)::int as n,bool_and(relrowsecurity) as rls from pg_class join pg_namespace on pg_namespace.oid=pg_class.relnamespace where nspname='matchmaker_requests' and relkind='r'")).rows[0];
   assert.deepEqual(policy,{n:6,rls:true});
   for(const role of ["anon","authenticated"]){
-    const privileges=await query("select has_schema_privilege($1,'matchmaker_requests','USAGE') as schema,has_table_privilege($1,'matchmaker_requests.requests','SELECT') as reads,has_function_privilege($1,'matchmaker_requests.cleanup()','EXECUTE') as cleanup",[role]);
-    assert.deepEqual(privileges.rows[0],{schema:false,reads:false,cleanup:false});
+    const privileges=await query("select has_schema_privilege($1,'matchmaker_requests','USAGE') as schema,has_table_privilege($1,'matchmaker_requests.requests','SELECT') as reads,has_function_privilege($1,'matchmaker_requests.cleanup()','EXECUTE') as cleanup,has_function_privilege($1,'matchmaker_requests.request_gate(matchmaker_requests.discord_id,uuid,text[],timestamptz)','EXECUTE') as gate",[role]);
+    assert.deepEqual(privileges.rows[0],{schema:false,reads:false,cleanup:false,gate:false});
   }
   assert.equal(squadCommand.options.length,4);
   assert.equal(squadRequestCommand.options.at(-1).name,"requests");
@@ -132,6 +132,12 @@ try{
   assert.equal(await store.send(a,token),"sent");
   assert.equal(await store.send(a,token),"unavailable");
   const request=await getIncoming();
+  const duplicate=await reply(a,press("rs:start:"+listingB));
+  assert.match(duplicate.data.content,/already have a pending request/);
+  assert.ok(components(duplicate).every(component=>component.type!==3));
+  assert.equal(await store.requestGate(b,listingA),"unavailable","Reciprocal pending requests stay private");
+  assert.equal(await store.requestGate(outsider,listingB),"unavailable");
+  assert.equal(await store.requestGate(b,listingB),"unavailable");
   assert.notEqual(request.game,"");
   assert.equal(request.sender_username,names[a]);
   assert.equal(request.recipient_username,null);
@@ -149,6 +155,8 @@ try{
   assert.deepEqual(notices,[b]);
   assert.equal((await getIncoming()).status,"pending","DM failure leaves the inbox functional");
   const accepted=await reply(b,press("rs:accept:"+request.id));
+  assert.match(accepted.data.content,/^🎉 YOU'VE FOUND YOUR SQUAD!/);
+  assert.match(accepted.data.content,/You've both agreed to game together\. Now let's get you into the lobby!/);
   for(const label of ["Connect on Discord","Exchange Gaming IDs","Meet in a Squad Room","Keep Looking","My Squad Is Ready"])
     button(accepted,label);
   const direct=await reply(b,press(button(accepted,"Exchange Gaming IDs")));
@@ -159,8 +167,11 @@ try{
   assert.match(rooms.data.content,/Squad Room 2.*Gaming Lounge/);
   const contact=await reply(a,press("rs:discord:"+request.id));
   assert.match(contact.data.content,/@bravo\\_tester/);
-  assert.match((await reply(b,press(button(accepted,"Keep Looking")))).data.content,/keep looking/);
+  assert.match((await reply(b,press(button(accepted,"Keep Looking")))).data.content,/listing stays active.*accepted squad connection is still available/);
   assert.match((await reply(b,press(button(accepted,"My Squad Is Ready")))).data.content,/listing is closed/);
+  const keepAfterClose=(await reply(b,press(button(accepted,"Keep Looking")))).data.content;
+  assert.match(keepAfterClose,/accepted squad connection is still available.*\/squad create/);
+  assert.doesNotMatch(keepAfterClose,/listing stays active/);
   assert.ok(await store.connection(a,request.id));
   await query("delete from matchmaker_internal.squad_listings where request_reference=$1",[listingB]);
   assert.ok(await store.connection(b,request.id),"Accepted connection survives deletion of the listing");
@@ -177,25 +188,38 @@ try{
   let r=await getIncoming();
   assert.ok(new Date(r.expires_at).getTime()-Date.now()<91*60*1000);
   assert.equal(await otherStore.decide(b,r.id,"declined",names[b]),"declined");
-  assert.equal(await store.send(a,await prep(newListing)),"unavailable","Decline cooldown survives a fresh draft");
+  const declineStart=await reply(a,press("rs:start:"+newListing));
+  assert.match(declineStart.data.content,/wait 24 hours from the decline/);
+  assert.ok(components(declineStart).every(component=>component.type!==3));
+  assert.equal(await store.send(a,await prep(newListing)),"decline_cooldown","Decline cooldown survives a fresh draft");
   await query("update matchmaker_requests.requests set resolved_at=clock_timestamp()-interval '25 hours' where id=$1",[r.id]);
   assert.equal(await store.send(a,await prep(newListing)),"sent");
   r=await getIncoming();
   await query("update matchmaker_requests.requests set created_at=clock_timestamp()-interval '3 hours',expires_at=clock_timestamp()-interval '1 hour' where id=$1",[r.id]);
   const overdue=await getIncoming(r.id);
   assert.equal(overdue.status,"expired");
-  assert.equal(await store.send(a,await prep(newListing)),"unavailable","Expired requests set the 12h cooldown");
+  const expiryStart=await reply(a,press("rs:start:"+newListing));
+  assert.match(expiryStart.data.content,/wait 12 hours from when your last request expired/);
+  assert.ok(components(expiryStart).every(component=>component.type!==3));
+  assert.equal(await store.send(a,await prep(newListing)),"expiry_cooldown","Expired requests set the 12h cooldown");
   assert.equal(await store.decide(b,r.id,"accepted",names[b]),"unavailable");
   await query("update matchmaker_requests.requests set resolved_at=clock_timestamp()-interval '13 hours' where id=$1",[r.id]);
   assert.equal(await store.send(a,await prep(newListing)),"sent");
   await resetPhaseTables();
 
+  const listingBeforeRestrictions=await reply(a,cmd("list"));
   assert.equal(await store.setPreferences(b,true,null),true);
+  const paused=await reply(a,press("rs:start:"+newListing));
+  assert.match(paused.data.content,/That request is unavailable/);
+  assert.deepEqual((await reply(a,cmd("list"))).data,listingBeforeRestrictions.data);
   assert.equal(await store.prepare(a,names[a],newListing,2,0),null);
   await store.setPreferences(b,false,true);
   assert.equal(await store.prepare(b,names[b],newListing,2,0),null);
   assert.equal(await store.prepare(outsider,names[outsider],newListing,2,0),null);
   assert.equal(await store.blockMember(b,a,true),true);
+  const blocked=await reply(a,press("rs:start:"+newListing));
+  assert.deepEqual(blocked.data,paused.data,"Blocking and pausing have the same private reply");
+  assert.deepEqual((await reply(a,cmd("list"))).data,listingBeforeRestrictions.data);
   assert.equal(await store.prepare(a,names[a],newListing,2,0),null);
   assert.equal(await store.blockMember(a,b,false),true);
   assert.equal(await store.prepare(a,names[a],newListing,2,0),null,"Only the blocker can unblock");
@@ -203,7 +227,7 @@ try{
 
   const candidates=await Promise.all([prep(newListing),prep(newListing)]);
   const results=await Promise.all([store.send(a,candidates[0]),otherStore.send(a,candidates[1])]);
-  assert.deepEqual(results.sort(),["sent","unavailable"]);
+  assert.deepEqual(results.sort(),["duplicate","sent"]);
   const latest=await getIncoming();
   const outcomes=await Promise.all([
     store.decide(a,latest.id,"withdrawn",names[a]),
@@ -221,6 +245,7 @@ try{
     assert.equal(await store.send(a,await prep(newListing)),"sent");
     assert.equal(await store.decide(a,(await getIncoming()).id,"withdrawn",names[a]),"withdrawn");
   }
+  assert.equal(await store.requestGate(a,newListing),"limit");
   assert.equal(await store.send(a,await prep(newListing)),"limit");
   await query("update matchmaker_requests.send_events set created_at=clock_timestamp()-interval '25 hours'");
   assert.equal(await store.send(a,await prep(newListing)),"sent");

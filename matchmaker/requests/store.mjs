@@ -36,14 +36,14 @@ export function makeRequestStore({query, allowedTesterIds}) {
   return Object.freeze({
     browse: (actor, page) => rows(
       `select l.request_reference, l.game,l.platform,l.vibe,l.mic,l.timezone,l.availability,
-              l.owner_discord_id=$1 as own, count(*) over ()::integer as total,
-              not coalesce(p.incoming_paused,false)
-               and not matchmaker_requests.is_blocked($1,l.owner_discord_id) as requestable
+              l.owner_discord_id=$1 as own, count(*) over ()::integer as total
        from matchmaker_internal.squad_listings l
-       left join matchmaker_requests.preferences p on p.member_id=l.owner_discord_id
        where $1=any($2::text[]) and l.owner_discord_id=any($2::text[])
         and l.status='active' and l.expires_at>clock_timestamp()
        order by l.created_at desc,l.id desc limit 1 offset $3`, [actor,audience,page]),
+    requestGate: (actor, listing) => result(
+      "select matchmaker_requests.request_gate($1,$2::uuid,$3::text[],clock_timestamp()) as result",
+      [actor,listing,audience]),
     prepare: (actor, username, listing, hours, preset) => result(
       "select matchmaker_requests.prepare_request($1,$2,$3::uuid,$4::smallint,$5::smallint,$6::text[]) as result",
       [actor,username,listing,hours,preset,audience]),

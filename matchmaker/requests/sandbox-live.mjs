@@ -221,8 +221,9 @@ try{
       observed.privateReplies++;
       if(reply.data.content.includes("Your request is in their inbox"))observed.outgoingSaved++;
       if(reply.data.content.includes("Request declined"))observed.declined++;
-      if(reply.data.content.includes("That request is unavailable")||reply.data.content.includes("five outgoing"))observed.unauthorizedOrCooldown++;
-      if(type===3&&data.custom_id.startsWith("rs:accept:")&&reply.data.content.includes("YOUR SQUAD CONNECTION"))observed.accepted++;
+      if(/That request is unavailable|already have a pending request|Please wait (12|24) hours|five outgoing/.test(reply.data.content))
+        observed.unauthorizedOrCooldown++;
+      if(type===3&&data.custom_id.startsWith("rs:accept:")&&reply.data.content.includes("YOU'VE FOUND YOUR SQUAD!"))observed.accepted++;
       if(type===3&&/^rs:(discord|ids|rooms):/.test(data.custom_id)&&reply.data.content.includes("YOUR SQUAD CONNECTION"))observed.connectionChoices++;
       if(type===3&&data.custom_id.startsWith("rs:rooms:")&&reply.data.content.includes("Squad Room 1"))observed.roomSteps++;
     }catch{

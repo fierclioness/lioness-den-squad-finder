@@ -136,6 +136,44 @@ begin
 end
 $$;
 
+-- One read-only decision for the form and the locked send path. Only report
+-- history visible in the caller's own outgoing inbox. Other denials stay
+-- indistinguishable, including member settings and incoming requests.
+create function matchmaker_requests.request_gate(
+ p_actor matchmaker_requests.discord_id,p_listing uuid,p_audience text[],p_now timestamptz
+) returns text language sql stable security invoker set search_path = '' as $
+ with eligible as (
+  select l.owner_discord_id as recipient
+  from matchmaker_internal.squad_listings l
+  where l.request_reference=p_listing and l.owner_discord_id<>p_actor
+   and p_actor=any(p_audience) and l.owner_discord_id=any(p_audience)
+   and l.status='active' and l.expires_at>p_now
+   and not matchmaker_requests.is_blocked(p_actor,l.owner_discord_id)
+   and not exists(select 1 from matchmaker_requests.preferences p
+     where p.member_id=l.owner_discord_id and p.incoming_paused)
+ )
+ select coalesce((select case
+  when exists(select from matchmaker_requests.requests r
+    where r.sender=e.recipient and r.recipient=p_actor and r.status='pending' and r.expires_at>p_now)
+   then 'unavailable'
+  when exists(select from matchmaker_requests.requests r
+    where r.sender=p_actor and r.recipient=e.recipient and r.status='pending' and r.expires_at>p_now)
+   then 'duplicate'
+  when exists(select from matchmaker_requests.requests r
+    where r.sender=p_actor and r.recipient=e.recipient and r.status='declined'
+     and r.resolved_at>p_now-interval '24 hours')
+   then 'decline_cooldown'
+  when exists(select from matchmaker_requests.requests r
+    where r.sender=p_actor and r.recipient=e.recipient
+     and ((r.status='expired' and r.resolved_at>p_now-interval '12 hours')
+       or (r.status='pending' and r.expires_at<=p_now and r.expires_at>p_now-interval '12 hours')))
+   then 'expiry_cooldown'
+  when (select count(*) from matchmaker_requests.send_events
+    where sender=p_actor and created_at>p_now-interval '24 hours')>=5
+   then 'limit'
+  else 'ready' end from eligible e),'unavailable');
+$;
+
 create function matchmaker_requests.send_request(
  p_actor matchmaker_requests.discord_id,p_draft uuid,p_audience text[]
 ) returns text language plpgsql security invoker set search_path = '' as $$
@@ -143,6 +181,7 @@ declare v_draft matchmaker_requests.drafts%rowtype;
  v_listing matchmaker_internal.squad_listings%rowtype;
  v_id uuid;
  v_now timestamptz;
+ v_gate text;
 begin
  perform matchmaker_requests.lock_writes();
  if (p_actor=any(p_audience)) is not true then return 'unavailable'; end if;
@@ -151,30 +190,16 @@ begin
  select * into v_listing from matchmaker_internal.squad_listings
   where request_reference=v_draft.listing_reference for update;
  v_now:=clock_timestamp();
- if not found or v_draft.expires_at<=v_now or v_listing.status<>'active'
-  or v_listing.expires_at<=v_now or v_listing.owner_discord_id=p_actor
-  or (v_listing.owner_discord_id=any(p_audience)) is not true
-  or matchmaker_requests.is_blocked(p_actor,v_listing.owner_discord_id)
-  or exists(select 1 from matchmaker_requests.preferences
-     where member_id=v_listing.owner_discord_id and incoming_paused)
- then return 'unavailable'; end if;
+ if not found or v_draft.expires_at<=v_now then return 'unavailable'; end if;
+ v_gate:=matchmaker_requests.request_gate(p_actor,v_draft.listing_reference,p_audience,v_now);
+ if v_gate='unavailable' then return v_gate; end if;
 
- -- Old pending rows become terminal before checking cooldowns and uniqueness.
+ -- Resolve stale pending rows before returning a cooldown or inserting a new request.
  update matchmaker_requests.requests set status='expired',resolved_at=expires_at
  where status='pending' and expires_at<=v_now
   and ((sender=p_actor and recipient=v_listing.owner_discord_id)
     or (recipient=p_actor and sender=v_listing.owner_discord_id));
- if exists(select 1 from matchmaker_requests.requests r
-  where r.sender=v_listing.owner_discord_id and r.recipient=p_actor and r.status='pending')
- then return 'unavailable'; end if;
- if exists(select 1 from matchmaker_requests.requests r
-  where r.sender=p_actor and r.recipient=v_listing.owner_discord_id and
-    (r.status='pending' or (r.status='declined' and r.resolved_at>v_now-interval '24 hours')
-                        or (r.status='expired' and r.resolved_at>v_now-interval '12 hours')))
- then return 'unavailable'; end if;
- if (select count(*) from matchmaker_requests.send_events
-     where sender=p_actor and created_at>v_now-interval '24 hours')>=5
- then return 'limit'; end if;
+ if v_gate<>'ready' then return v_gate; end if;
 
  insert into matchmaker_requests.requests
   (sender,recipient,sender_username,listing_reference,game,platform,preset,created_at,expires_at)

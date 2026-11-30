@@ -3,10 +3,6 @@ on:
   push:
     branches:
       - feature/request-to-squad-up-phase-3
-    paths:
-      - .github/workflows/matchmaker-phase3-live.yml
-      - matchmaker/requests/sandbox-live.mjs
-      - matchmaker/requests/sandbox.mjs
 
 permissions:
   contents: read
@@ -16,7 +12,11 @@ concurrency:
 
 jobs:
   sandbox:
-    if: github.repository == 'fierclioness/lioness-den-squad-finder' && github.ref == 'refs/heads/feature/request-to-squad-up-phase-3'
+    # Set the exact commit message only after FiercLioness approves a new live session.
+    if: >-
+      github.repository == 'fierclioness/lioness-den-squad-finder' &&
+      github.ref == 'refs/heads/feature/request-to-squad-up-phase-3' &&
+      github.event.head_commit.message == 'Start approved Phase 3 live test'
     runs-on: ubuntu-latest
     timeout-minutes: 55
     environment: phase3-live

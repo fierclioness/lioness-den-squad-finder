@@ -2,6 +2,12 @@ import {escapeDiscordDisplay, formatGamingPreferences} from "../matchmaker-core.
 import {decodeRequestId,DURATIONS,PRESETS,USERNAME,UUID} from "./components.mjs";
 
 const unavailable = "That request is unavailable. Open /squad requests or /squad list to refresh. 💕";
+const requestNotices=Object.freeze({
+  duplicate:"You already have a pending request for this squadmate. Check **Outgoing** in /squad requests. 💕",
+  decline_cooldown:"Please wait 24 hours from the decline before sending this squadmate another request. You can check **Outgoing** in /squad requests. 💕",
+  expiry_cooldown:"Please wait 12 hours from when your last request expired before sending this squadmate another request. Check **Outgoing** in /squad requests. 💕",
+  limit:"You’ve reached five outgoing requests in 24 hours. Try again later. 💕"
+});
 const home = ["rs:inbox:0","rs:sent:0","rs:settings","rs:listing:0"];
 const discordId = /^[0-9]{15,22}$/;
 const id=(action,reference)=>"rs:"+action+":"+reference;
@@ -35,7 +41,7 @@ export function makeRequestDispatcher({store,listingStore,roomLinks={}}) {
       ? "["+name+"]("+url+")" : name;
   }).join(" · ");
   const reply=(content,requestComponents=[])=>({content,requestComponents});
-  const denied=()=>reply(unavailable,[home]);
+  const denied=(reason)=>reply(Object.hasOwn(requestNotices,reason)?requestNotices[reason]:unavailable,[home]);
   async function browse(actor,index) {
     const [row]=await store.browse(actor,index);
     if(!row)return reply(index===0
@@ -46,9 +52,9 @@ export function makeRequestDispatcher({store,listingStore,roomLinks={}}) {
       "👑 THE LIONESS DEN | FIND YOUR SQUAD",
       "**"+row.total+" active "+(row.total===1?"listing":"listings")+"** · Showing "+(index+1),
       formatGamingPreferences(row),
-      row.own?"This is your listing. 💕":row.requestable?"Found someone to game with? Send a request. 🎮":"This listing isn’t taking requests right now. 💕"
+      row.own?"This is your listing. 💕":"Found someone to game with? Send a request. 🎮"
     ].join("\n\n"),[
-      ...(!row.own&&row.requestable?[[id("start",row.request_reference)]]:[]),
+      ...(!row.own?[[id("start",row.request_reference)]]:[]),
       ...pages(index,row.total,"list"),home
     ]);
   }
@@ -88,7 +94,10 @@ export function makeRequestDispatcher({store,listingStore,roomLinks={}}) {
   async function connection({memberId,guildId},action,reference) {
     const row=await store.connection(memberId,reference);
     if(!row)return denied();
-    let instructions="Pick what works for both of you. You can keep looking or close your own listing. 💕";
+    const title=action==="justAccepted"?"🎉 YOU'VE FOUND YOUR SQUAD!":"👑 YOUR SQUAD CONNECTION";
+    let instructions=action==="justAccepted"
+      ?"You've both agreed to game together. Now let's get you into the lobby!"
+      :"Pick what works for both of you. You can keep looking or close your own listing. 💕";
     if(action==="discord"){
       const username=row.outgoing?row.recipient_username:row.sender_username;
       if(!USERNAME.test(username??""))return denied();
@@ -105,14 +114,19 @@ export function makeRequestDispatcher({store,listingStore,roomLinks={}}) {
     if(action==="rooms")
       instructions="🎧 Agree on a time and meet in an existing voice room: "+rooms+
        ". If a room is unavailable to either of you, pick another connection option.";
-    if(action==="keep")instructions="🎮 You chose to keep looking. 💕";
+    if(action==="keep"){
+      const listing=await listingStore.mine({guildId,memberId});
+      instructions=listing
+        ?"🎮 You chose to keep looking. Your listing stays active, and your accepted squad connection is still available. 💕"
+        :"Your accepted squad connection is still available. Use /squad create if you’d like to start looking again. 💕";
+    }
     if(action==="close"){
       const closed=await listingStore.close({guildId,memberId});
       instructions=closed
         ?"✅ Your listing is closed. Your accepted connection is still available. 💕"
         :"You don’t have an active listing to close. Your accepted connection is still available. 💕";
     }
-    return reply("👑 YOUR SQUAD CONNECTION\n\n"+instructions,[
+    return reply(title+"\n\n"+instructions,[
       ["discord","ids","rooms"].map(x=>id(x,reference)),
       ["keep","close"].map(x=>id(x,reference)),home
     ]);
@@ -149,8 +163,11 @@ export function makeRequestDispatcher({store,listingStore,roomLinks={}}) {
       if(!await store.setPreferences(actor,pause,dm))return denied();
       return settings(actor);
     }
-    if(action==="start")
+    if(action==="start"){
+      const readiness=await store.requestGate(actor,reference);
+      if(readiness!=="ready")return denied(readiness);
       return reply("👑 REQUEST TO SQUAD UP\n\nWhen would you like to play? 🎮",[[id("duration",reference)],home]);
+    }
     if(action==="duration"){
       const hours=data.values[0];
       if(!DURATIONS.some(d=>d.value===hours))return denied();
@@ -177,8 +194,7 @@ export function makeRequestDispatcher({store,listingStore,roomLinks={}}) {
     }
     if(action==="send"){
       const result=await store.send(actor,reference);
-      if(result==="limit")return reply("You’ve reached five outgoing requests in 24 hours. Try again later. 💕",[home]);
-      return result==="sent"?reply("🎮 Your request is in their inbox. Check Outgoing here for its status. 💕",[home]):denied();
+      return result==="sent"?reply("🎮 Your request is in their inbox. Check Outgoing here for its status. 💕",[home]):denied(result);
     }
     if(action==="block"){
       return await store.blockRequest(actor,reference)
@@ -187,7 +203,7 @@ export function makeRequestDispatcher({store,listingStore,roomLinks={}}) {
     const decisions={accept:"accepted",decline:"declined",withdraw:"withdrawn"};
     if(Object.hasOwn(decisions,action)){
       const decision=await store.decide(actor,reference,decisions[action],input.username??null);
-      if(decision==="accepted")return connection(input,"connect",reference);
+      if(decision==="accepted")return connection(input,"justAccepted",reference);
       if(decision==="declined"||decision==="withdrawn")return reply("Request "+decision+". 💕",[home]);
       return denied();
     }
