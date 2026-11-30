@@ -422,6 +422,76 @@ try{
   assert.equal(await consentWorker(),"unavailable");
   assert.deepEqual(diagnostic,[{stage:"consent_before_dm",outcome:"ineligible"}]);
   console.log("Passed private no-ping profile responses, trusted departure, consent and redacted DM diagnostics");
+
+  // Simulate a worker stopping after a committed claim. A fresh connection
+  // and worker must continue maintenance without replaying that notice.
+  await resetPhaseTables();
+  const restartListing=await addListing(b);
+  await store.setPreferences(b,false,true);
+  assert.equal(await store.send(a,await prep(restartListing)),"sent");
+  const pending=(await getIncoming()).id;
+  const interrupted=await store.claimNotice();
+  assert.ok(interrupted);
+  assert.equal(await store.canDeliver(interrupted.id,b),true);
+  const restartOverdue=await query(`insert into matchmaker_requests.requests
+    (sender,recipient,sender_username,listing_reference,game,platform,preset,status,created_at,expires_at,resolved_at)
+    values($1,$2,$3,$4,'COD','Xbox',0,'declined',clock_timestamp()-interval '30 hours',
+      clock_timestamp()-interval '28 hours',clock_timestamp()-interval '25 hours') returning id`,
+    [a,b,names[a],restartListing]);
+
+  const resumedClient=new pg.Client(options);
+  try{
+    await resumedClient.connect();
+    await resumedClient.query("SET ROLE service_role");
+    const resumedQuery=(sql,params)=>resumedClient.query(sql,params);
+    const resumedStore=makeRequestStore({query:resumedQuery,allowedTesterIds:audience});
+    const resumedHandler=makeMatchmakerServer({query:resumedQuery,publicKeyHex,guildId:guild,enabled:true,
+      allowedTesterIds:audience,requestsEnabled:true});
+    const pausedHandler=makeMatchmakerServer({query:resumedQuery,publicKeyHex,guildId:guild,enabled:false,
+      allowedTesterIds:audience});
+    assert.match((await reply(b,cmd("requests"),resumedHandler)).data.content,/CALL OF DUTY/i);
+    assert.match((await reply(outsider,cmd("requests"),resumedHandler)).data.content,/authorized testers/);
+    assert.match((await reply(b,{...cmd("requests"),guild_id:"100000000000000700"},resumedHandler)).data.content,/Lioness Den members only/);
+    const pausedReply=await reply(b,cmd("requests"),pausedHandler);
+    assert.match(pausedReply.data.content,/in development/);
+    assert.equal(components(pausedReply).length,0);
+
+    let memberResponse={status:429,code:0};
+    const rest=makeRequestDiscordTransport({guildId:guild,enabled:true,botToken:"synthetic.rehearsal.token",
+      async fetchFn(url,{method}){
+        assert.equal(method,"GET");
+        const member=url.slice(url.lastIndexOf("/")+1);
+        return member===b?Response.json({code:memberResponse.code},{status:memberResponse.status}):
+          Response.json({user:{id:member}});
+      }});
+    const membership=makeRequestMembership({store:resumedStore,guildId:guild,lookupMember:rest.lookupMember});
+    const deliverOne=makeRequestNoticeWorker({store:resumedStore,
+      sendNotice:async()=>assert.fail("The fresh worker must never replay the committed claim")});
+    const resumedMaintenance=makeRequestMaintenance({store:resumedStore,membership,deliverOne});
+    const first=await resumedMaintenance();
+    assert.equal(first.members.removed,0);
+    assert.equal(first.notifications,"idle");
+    assert.equal((await resumedStore.inbox(b,"in",0))[0].id,pending);
+    assert.equal((await resumedQuery("select 1 from matchmaker_requests.requests where id=$1",[restartOverdue.rows[0].id])).rowCount,0);
+
+    // During rollback, stop ingress, drain delivery, and retire pending notices.
+    // Retention and REST departure checks stay active with delivery disabled.
+    const retired=await resumedQuery("update matchmaker_requests.notices set state='unavailable' where state in ('queued','claimed')");
+    assert.equal(retired.rowCount,1);
+    assert.equal(await resumedStore.canDeliver(interrupted.id,b),false);
+    assert.equal(await deliverOne(),"idle");
+    const cleanupOnly=makeRequestMaintenance({store:resumedStore,membership,deliverOne:async()=>"idle"});
+    memberResponse={status:404,code:10007};
+    assert.equal((await cleanupOnly()).members.removed,1);
+    assert.equal((await resumedStore.inbox(b,"in",0)).length,0);
+    assert.equal((await resumedQuery("select 1 from matchmaker_requests.preferences where member_id=$1",[b])).rowCount,0);
+    assert.equal((await resumedQuery("select 1 from matchmaker_requests.notices where id=$1",[interrupted.id])).rowCount,0);
+    assert.ok((await resumedStore.browse(a,0)).every(row=>row.request_reference!==restartListing));
+    assert.equal((await cleanupOnly()).members.removed,0);
+    console.log("Passed private ingress rollback, fresh-worker retention, no DM replay and missed departure reconciliation");
+  }finally{
+    await resumedClient.end();
+  }
 }finally{
   await Promise.all(clients.map(c=>c.end()));
 }
