@@ -263,13 +263,18 @@ async function auditClosedEnvironment() {
   const {rows: [counts]} = await control.query(`select
     (select count(*)::int from matchmaker_requests.requests) as requests,
     (select count(*)::int from matchmaker_requests.preferences) as preferences,
+    (select count(*)::int from matchmaker_requests.blocks) as blocks,
+    (select count(*)::int from matchmaker_requests.drafts) as drafts,
+    (select count(*)::int from matchmaker_requests.notices) as notices,
+    (select count(*)::int from matchmaker_requests.send_events) as send_events,
+    (select count(*)::int from matchmaker_internal.squad_listings) as listings,
+    (select count(*)::int from matchmaker_internal.pending_previews) as previews,
     (select count(*)::int from matchmaker_internal.discord_interaction_replays) as replays`);
-  if (counts.requests !== 0 || counts.preferences !== 0 || counts.replays !== 0) {
+  if (Object.values(counts).some(count => count !== 0)) {
     failed = true;
-    console.error("Synthetic records remain (requests " + counts.requests + ", preferences " + counts.preferences +
-      ", replay claims " + counts.replays + ").");
+    console.error("Nonzero synthetic record categories: " + Object.keys(counts).filter(name => counts[name] !== 0).join(", ") + ".");
   } else {
-    console.log("PASS: Neon returned zero test request, preference and replay records.");
+    console.log("PASS: Neon returned zero synthetic listings, previews, requests, preferences, blocks, drafts, notices, send events and replay records.");
   }
 
   step = "read-only verification of the dedicated Discord sandbox";
