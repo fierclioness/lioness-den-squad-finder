@@ -17,7 +17,8 @@ jobs:
       github.repository == 'fierclioness/lioness-den-squad-finder' &&
       github.ref == 'refs/heads/feature/request-to-squad-up-phase-3' &&
       (github.event.head_commit.message == 'Run approved Phase 3 Neon synthetic preflight' ||
-       github.event.head_commit.message == 'Run approved Phase 3 Neon cold check')
+       github.event.head_commit.message == 'Run approved Phase 3 Neon cold check' ||
+       github.event.head_commit.message == 'Audit approved Phase 3 Neon rollback')
     environment: phase3-live
     timeout-minutes: 12
     runs-on: ubuntu-latest
@@ -36,4 +37,7 @@ jobs:
         env:
           NEON_API_KEY: ${{ secrets.PHASE3_NEON_API_KEY }}
           PHASE3_COLD_ONLY: ${{ github.event.head_commit.message == 'Run approved Phase 3 Neon cold check' }}
+          PHASE3_AUDIT_ONLY: ${{ github.event.head_commit.message == 'Audit approved Phase 3 Neon rollback' }}
+          PHASE3_BOT_TOKEN: ${{ github.event.head_commit.message == 'Audit approved Phase 3 Neon rollback' && secrets.PHASE3_BOT_TOKEN || '' }}
+          PHASE3_TEST_ACCOUNT_IDS: ${{ github.event.head_commit.message == 'Audit approved Phase 3 Neon rollback' && secrets.PHASE3_TEST_ACCOUNT_IDS || '' }}
         run: node matchmaker/tests/neon-hosted-synthetic.mjs
