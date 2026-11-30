@@ -141,7 +141,7 @@ $$;
 -- indistinguishable, including member settings and incoming requests.
 create function matchmaker_requests.request_gate(
  p_actor matchmaker_requests.discord_id,p_listing uuid,p_audience text[],p_now timestamptz
-) returns text language sql stable security invoker set search_path = '' as $
+) returns text language sql stable security invoker set search_path = '' as $$
  with eligible as (
   select l.owner_discord_id as recipient
   from matchmaker_internal.squad_listings l
@@ -172,7 +172,7 @@ create function matchmaker_requests.request_gate(
     where sender=p_actor and created_at>p_now-interval '24 hours')>=5
    then 'limit'
   else 'ready' end from eligible e),'unavailable');
-$;
+$$;
 
 create function matchmaker_requests.send_request(
  p_actor matchmaker_requests.discord_id,p_draft uuid,p_audience text[]
