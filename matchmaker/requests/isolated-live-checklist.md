@@ -62,3 +62,27 @@ The branch checks request eligibility as soon as someone selects **Request to Sq
 Discord documents user mentions and suppression of mention notifications. A private no-notification user mention after acceptance is a candidate for a tappable profile; keep the plain username fallback. Direct profile opening on desktop and mobile has not been validated, and a profile link was not added.
 
 If a follow-up session is approved, focus on the changed early messages, fresh acceptance and Keep Looking copy, plus the outstanding DM diagnosis. My Squad Is Ready, withdrawal, block/unblock, pause/resume, notification opt-out, and exact cooldown/retention boundaries are verified in automated tests. A broader live pass on those controls requires a separate need and approval. Staging v24, the live Lioness Den, production and draft PR #2 are outside this work.
+
+
+## Focused live retest verification — November 30, 2026 ET
+
+[Isolated Discord run and teardown](https://github.com/fierclioness/lioness-den-squad-finder/actions/runs/46511061043/job/142174183313)
+
+- **Passed live:** Early duplicate and 24-hour cooldown messages appeared before the form. The acceptance celebration and Keep Looking confirmation worked. The profile shortcut opened on desktop and tablet, and the tester observed no unwanted mentions on either account. My Squad Is Ready closed only CtrlAltDefeat’s listing, preserved the accepted connection, and kept FiercLioness’s listing active. The private inbox worked with DM delivery unavailable.
+- **Runner evidence:** 37 private replies, 2 requests saved, 1 acceptance, 1 decline, 1 early duplicate denial, 1 early decline cooldown denial, 1 Keep Looking confirmation, 2 profile shortcut responses and 1 listing closure. Automatic retention cleanup removed aged synthetic records and preserved an in-window connection. No departure was expected in this retest. The prior live departure check remains the evidence for that flow.
+- **Teardown:** The runner recorded completion at 4:11:37 PM ET after `/phase3-finish`. GitHub Actions stopped and forcibly removed the disposable PostgreSQL service container and removed its network at 4:11:38 PM ET. The runner finished successfully. This run did not require successful DM delivery for its focused test result.
+
+### DM delivery finding and disposition
+
+| Diagnostic time (ET) | Failed stage | Discord response |
+| --- | --- | --- |
+| 3:59:15 PM | Send a message to the validated DM channel | HTTP 403, Discord code `50278` |
+| 4:09:53 PM | Send a message to the validated DM channel | HTTP 403, Discord code `50278` |
+
+[Discord’s official error reference](https://github.com/discord/discord-api-docs/blob/main/developers/topics/opcodes-and-status-codes.mdx) describes `50278` as a mutual-server eligibility refusal. Both requests reached Discord’s send endpoint after the application’s eligibility, sandbox membership and DM channel checks passed. The verified sandbox roster included the recipient and the dedicated bot. Discord’s response does not establish the specific privacy setting or platform rule behind its decision. Delivery totals were **zero sent and two unavailable**. Each notice was terminal and the private inbox remained available.
+
+Safest disposition: keep the inbox as the reliable channel, disclose that optional DMs depend on Discord’s settings and eligibility checks, and continue honoring the user's opt-in. Keep this refusal terminal. If live DM delivery later becomes a beta requirement, review the recipient’s sandbox-specific DM setting and the dedicated bot’s guild installation within an approved scope, then run one separately approved check. Keep any later check within the sandbox and under the existing DM opt-in.
+
+### Limited member beta readiness
+
+The sandbox evidence supports a small, explicitly approved, inbox-first beta with optional best-effort DMs and automatic retention. It does not establish successful live DM delivery or readiness for a beta that promises alerts. Keep member access restricted and obtain explicit release approval for the member scope and beta environment. These results leave all eight approved design decisions in place. Staging v24, production and draft PR #2 are outside this validation. No further live session was started.

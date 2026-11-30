@@ -151,12 +151,36 @@ try{
   assert.match((await reply(outsider,press("rs:accept:"+request.id))).data.content,/authorized testers/);
   assert.doesNotMatch((await reply(a,press("rs:discord:"+request.id),shortcutHandler)).data.content,/<@/);
 
-  const notices=[];
-  const worker=makeRequestNoticeWorker({store,sendNotice:async member=>{notices.push(member);return false;}});
-  assert.equal(await worker(),"unavailable","A denied DM has a terminal delivery state");
+  // Reproduce the live November 30 sequence: a verified member and DM
+  // channel, followed by Discord refusing the message as 403 / 50278.
+  const dmStages=[],dmDiagnostics=[];
+  const refusedTransport=makeRequestDiscordTransport({
+    guildId:guild,enabled:true,botToken:"test.token.for.mock.only",onDiagnostic:event=>dmDiagnostics.push(event),
+    async fetchFn(url,requestOptions){
+      if(url.endsWith("/members/"+b)){
+        dmStages.push("membership");
+        return Response.json({user:{id:b}});
+      }
+      if(url.endsWith("/users/@me/channels")){
+        dmStages.push("open_dm");
+        assert.deepEqual(JSON.parse(requestOptions.body),{recipient_id:b});
+        return Response.json({id:"100000000000000030",type:1,recipients:[{id:b}]});
+      }
+      assert.ok(url.endsWith("/channels/100000000000000030/messages"));
+      dmStages.push("send_dm");
+      assert.deepEqual(JSON.parse(requestOptions.body),{content:REQUEST_NOTICE,allowed_mentions:{parse:[]}});
+      return Response.json({code:50278,message:"unredacted test response",id:b},{status:403});
+    }
+  });
+  const worker=makeRequestNoticeWorker({store,sendNotice:refusedTransport.sendNotice});
+  assert.equal(await worker(),"unavailable","Discord 50278 is terminal for this notice");
   assert.equal(await worker(),"idle","The worker cannot retry the same denied DM");
-  assert.deepEqual(notices,[b]);
-  assert.equal((await getIncoming()).status,"pending","DM failure leaves the inbox functional");
+  assert.deepEqual(dmStages,["membership","open_dm","send_dm"]);
+  assert.deepEqual(dmDiagnostics,[{stage:"send_dm",outcome:"http_error",httpStatus:403,discordCode:50278}]);
+  const noticeState=await query("select state from matchmaker_requests.notices where request_id=$1",[request.id]);
+  assert.deepEqual(noticeState.rows,[{state:"unavailable"}]);
+  assert.equal((await getIncoming()).status,"pending","Discord 50278 leaves the private inbox functional");
+  console.log("Passed Discord 50278 terminal handling, redacted evidence and private inbox fallback");
   const accepted=await reply(b,press("rs:accept:"+request.id));
   assert.match(accepted.data.content,/^🎉 YOU'VE FOUND YOUR SQUAD!/);
   assert.match(accepted.data.content,/You've both agreed to game together\. Now let's get you into the lobby!/);
