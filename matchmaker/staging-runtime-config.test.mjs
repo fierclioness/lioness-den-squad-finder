@@ -23,6 +23,24 @@ test("staging uses Supabase's automatic server-only DB URL",()=>{
  })),url);
 });
 
+test("private command ingress lets the driver enforce TLS on Supabase's built-in staging direct URL",()=>{
+ const origin="https://tcxktyqywsqafnyxhpgy.supabase.co";
+ const base="postgresql://postgres:example%23password@db.tcxktyqywsqafnyxhpgy.supabase.co/postgres";
+ const options={useDriverTlsForBuiltin:true};
+ const getUrl=(value,key="SUPABASE_DB_URL")=>
+  resolvePrivateDatabaseUrl(read({SUPABASE_URL:origin,[key]:value}),options);
+ assert.equal(getUrl(base+"?sslmode=disable"),base);
+ assert.equal(getUrl(base+"?sslmode=prefer&application_name=matchmaker"),base+"?application_name=matchmaker");
+ for(const params of [
+  "sslmode=disable&sslmode=require","sslmode=disable&host=another.example",
+  "sslmode=disable&ssl=false","sslmode=disable&sslrootcert=custom.crt"
+ ]){
+  assert.equal(getUrl(base+"?"+params),"");
+ }
+ assert.equal(getUrl(base+"?sslmode=disable","DEN_MATCHMAKER_DATABASE_URL"),"");
+ assert.equal(getUrl(base.replace("tcxktyqywsqafnyxhpgy","abcdefghijklmnopqrst")+"?sslmode=disable"),"");
+});
+
 test("unattributed automatic Supabase database URLs fail closed, while scoped staging remains usable",()=>{
  const origin="https://tcxktyqywsqafnyxhpgy.supabase.co";
  for(const url of [

@@ -64,7 +64,7 @@ export function pointsAtWrongSupabaseProject(databaseUrl){
     (poolerRef&&poolerRef!==STAGING_REF));
  }catch{return true;}
 }
-export function resolvePrivateDatabaseUrl(readEnv) {
+export function resolvePrivateDatabaseUrl(readEnv,{useDriverTlsForBuiltin=false}={}) {
  if(typeof readEnv!=="function")throw Error("Server environment reader required");
  const project=String(readEnv("SUPABASE_URL")||"").replace(/\/$/,"");
  // This DRAFT is explicitly limited to the isolated staging Edge project.
@@ -80,8 +80,22 @@ export function resolvePrivateDatabaseUrl(readEnv) {
   return explicit;
  }
  const stagingUrl=readEnv("SUPABASE_DB_URL");
- if(typeof stagingUrl==="string"&&/^(postgresql|postgres):\/\//.test(stagingUrl)
-    &&!pointsAtWrongSupabaseProject(stagingUrl)&&isAttributableStagingHost(stagingUrl))
-  return stagingUrl;
- return "";
+ if(typeof stagingUrl!=="string"||!/^(postgresql|postgres):\/\//.test(stagingUrl)
+    ||!isAttributableStagingHost(stagingUrl))
+  return "";
+ if(!useDriverTlsForBuiltin)return pointsAtWrongSupabaseProject(stagingUrl)?"":stagingUrl;
+
+ // The command ingress configures certificate verification in pg.Pool.
+ // node-postgres lets URL TLS options override that driver configuration.
+ const parsed=new URL(stagingUrl);
+ const tlsModes=[...parsed.searchParams.keys()].filter(name=>name.toLowerCase()==="sslmode");
+ if(tlsModes.length>1||[...parsed.searchParams.keys()].some(name=>
+   ["sslcert","sslkey","sslrootcert"].includes(name.toLowerCase())))
+  return "";
+ if(parsed.hostname==="db."+STAGING_REF+".supabase.co"&&tlsModes.length===1)
+  parsed.searchParams.delete(tlsModes[0]);
+ else if(tlsModes.length===1)
+  return "";
+ const connectionString=parsed.toString();
+ return pointsAtWrongSupabaseProject(connectionString)?"":connectionString;
 }
