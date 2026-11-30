@@ -22,6 +22,8 @@ const worker = "phase3maintenance";
 const scheduleName = "phase3preflight";
 const coldOnly = process.env.PHASE3_COLD_ONLY === "true";
 const auditOnly = process.env.PHASE3_AUDIT_ONLY === "true";
+const ingressOnly = process.env.PHASE3_INGRESS_ONLY === "true";
+const syntheticReplayIds = [];
 const source = "matchmaker/requests/neon-hosted-runtime.mjs";
 const a = "100000000000000001";
 const b = "100000000000000002";
@@ -194,7 +196,9 @@ function invokeUrl(root, path) {
   return new URL(path, root);
 }
 function syntheticInteractionId() {
-  return "1000000000" + String(randomInt(100000000, 1000000000));
+  const id = "1000000000" + String(randomInt(100000000, 1000000000));
+  syntheticReplayIds.push(id);
+  return id;
 }
 
 function signedPacket(keys, actor, interactionId, type = 2) {
@@ -316,7 +320,7 @@ try {
   if (auditOnly) {
     await auditClosedEnvironment();
   } else {
-    const runtimeRoles = coldOnly ? ["phase3_ingress"] : Object.keys(roles);
+    const runtimeRoles = coldOnly || ingressOnly ? ["phase3_ingress"] : Object.keys(roles);
     const passwords = Object.fromEntries(runtimeRoles.map(role => [role, randomBytes(32).toString("hex")]));
     step = "guarded migration and least-privilege runtime roles";
     await installRuntimeRoles(passwords);
@@ -339,7 +343,7 @@ try {
     } finally { await ingressCheck.end().catch(() => {}); }
     console.log("PASS: ingress PostgreSQL role accepted an isolated new replay claim.");
   
-    if (!coldOnly) {
+    if (!coldOnly && !ingressOnly) {
       step = "authorizing a credential-free Neon Function deployment probe";
       const probeDir = await mkdtemp(join(tmpdir(), "phase3-neon-"));
       const probe = join(probeDir, "index.mjs");
@@ -351,7 +355,9 @@ try {
     step = "synthetic HTTPS deployment, timing and private access";
     const keys = generateKeyPairSync("ed25519");
     const publicKey = keys.publicKey.export({format:"der",type:"spki"}).subarray(-32).toString("hex");
+    const revision = randomBytes(12).toString("hex");
     const ingressEnv = {...dbEnv("phase3_ingress"), PHASE3_FUNCTION: "ingress", PHASE3_TEST_PUBLIC_KEY: publicKey,
+      PHASE3_SYNTHETIC_REVISION: revision,
       PHASE3_ALLOCATED_AT: allocated, PHASE3_OPENS_AT: start, PHASE3_INGRESS_ENABLED: "true"};
     rollbackIngress = () => deploy(ingress, {...ingressEnv, PHASE3_INGRESS_ENABLED: "false"});
     try {
@@ -380,8 +386,8 @@ try {
           const probeResponse = await fetch(invokeUrl(root, "/interactions"), {
             method: "POST", body: "{}", redirect: "error", signal: AbortSignal.timeout(4000)
           });
-          if (probeResponse.status === 401) { ready = true; break; }
-          if (![502, 503, 504].includes(probeResponse.status))
+          if (probeResponse.status === 401 && probeResponse.headers.get("x-phase3-synthetic-revision") === revision) { ready = true; break; }
+          if (![401, 502, 503, 504].includes(probeResponse.status))
             fail("Readiness probe returned unexpected HTTP " + probeResponse.status);
           await delay(1500);
         }
@@ -395,6 +401,8 @@ try {
       });
       const elapsed = Math.round(performance.now() - began);
       const responseText = await response.text();
+      if (response.headers.get("x-phase3-synthetic-revision") !== revision)
+        fail("The signed request did not reach the verified revision");
       if (response.status !== 200) {
         if (control) {
           const {rows: [claim]} = await control.query(
@@ -432,7 +440,8 @@ try {
         const denied = await fetch(invokeUrl(root, "/interactions"), {
           ...signedPacket(keys, "100000000000000003", syntheticInteractionId()), signal: AbortSignal.timeout(4000)
         });
-        if (denied.status !== 200) fail("Hosted outsider response had HTTP " + denied.status);
+        if (denied.status !== 200 || denied.headers.get("x-phase3-synthetic-revision") !== revision)
+          fail("Hosted outsider response did not come from the verified revision (HTTP " + denied.status + ")");
         const deniedText = await denied.text();
         let blocked;
         try { blocked = JSON.parse(deniedText); }
@@ -443,6 +452,13 @@ try {
         const unsigned = await fetch(invokeUrl(root, "/interactions"), {method: "POST", body:"{}", signal: AbortSignal.timeout(4000)});
         if (unsigned.status !== 401) fail("Hosted unsigned response had HTTP " + unsigned.status);
         console.log("PASS: hosted outsider and unsigned requests were denied.");
+        if (ingressOnly) {
+          const disabled = rollbackIngress();
+          const receipt = await fetch(invokeUrl(disabled, "/interactions"), {method:"POST", body:"{}", signal:AbortSignal.timeout(5000)});
+          if (receipt.status !== 503) fail("Focused ingress rollback did not return HTTP 503");
+          console.log("PASS: synthetic ingress rollback closed the test endpoint.");
+          rollbackIngress = null;
+        }
       }
     } catch (error) {
       failed = true;
@@ -451,7 +467,7 @@ try {
       if (rollbackIngress) { rollbackIngress(); rollbackIngress = null; }
     }
   
-    if (!coldOnly) {
+    if (!coldOnly && !ingressOnly) {
       step = "native scheduled cleanup and safe rollback";
       const workerEnv = {...dbEnv("phase3_maintenance"), PHASE3_FUNCTION: "maintenance",
         PHASE3_SIMULATE_DEPARTURE: "false"};
@@ -537,6 +553,16 @@ try {
     try { rollbackIngress(); }
     catch { failed = true; console.error("Ingress disable was not confirmed. The hard runtime cutoff still applies."); }
   }
-  if (control) await control.end().catch(() => {});
+  if (control) {
+    if (ingressOnly) {
+      try {
+        await control.query("delete from matchmaker_internal.discord_interaction_replays where interaction_id=any($1::text[])", [syntheticReplayIds]);
+        const left = await control.query("select 1 from matchmaker_internal.discord_interaction_replays");
+        if (left.rowCount !== 0) fail("Other replay rows are still present");
+        console.log("PASS: the focused test left no synthetic replay rows.");
+      } catch { failed = true; console.error("Focused synthetic replay disposal was not confirmed."); }
+    }
+    await control.end().catch(() => {});
+  }
   if (failed) process.exitCode = 1;
 }

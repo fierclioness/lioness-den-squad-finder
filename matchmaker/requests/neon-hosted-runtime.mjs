@@ -9,6 +9,7 @@ const guildId = "100000000000000800";
 const accountIds = ["100000000000000001", "100000000000000002"];
 const phase = process.env.PHASE3_FUNCTION;
 const role = phase === "ingress" ? "phase3_ingress" : "phase3_maintenance";
+const revision = process.env.PHASE3_SYNTHETIC_REVISION;
 const boundHost = process.env.PHASE3_ENDPOINT_HOST;
 const closesAt = Number(process.env.PHASE3_CLOSES_AT);
 const url = new URL(process.env.DATABASE_URL ?? "about:blank");
@@ -67,7 +68,11 @@ if (phase === "maintenance") {
 export default async function handler(request) {
   try {
     const path = new URL(request.url).pathname;
-    if (path === "/interactions" && ingress) return await ingress(request);
+    if (path === "/interactions" && ingress) {
+      const response = await ingress(request);
+      response.headers.set("x-phase3-synthetic-revision", revision ?? "");
+      return response;
+    }
     if (path === "/schedule" && maintenance) return await maintenance(request);
     return new Response(null, {status: 404});
   } catch {
