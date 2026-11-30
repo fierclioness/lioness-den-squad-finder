@@ -37,11 +37,14 @@ async function read(path) {
   return response.json();
 }
 
-function neon(args) {
-  const result = spawnSync("neon", [...args, "--project-id", projectId, "--branch", branchId, "--output", "json"],
-    {encoding: "utf8", timeout: 50000, maxBuffer: 1024 * 1024});
-  if (result.status !== 0 || result.error) fail("Pinned Neon CLI command failed during " + args.slice(0, 2).join(" "));
-  return JSON.parse(result.stdout);
+function neon(args, { raw = false } = {}) {
+  const result = spawnSync("neon", [...args, "--project-id", projectId, "--branch", branchId,
+    ...(raw ? [] : ["--output", "json"])], {encoding: "utf8", timeout: 50000, maxBuffer: 1024 * 1024});
+  const operation = args[0] === "connection-string" ? args[0] : args.slice(0, 2).join(" ");
+  if (result.status !== 0 || result.error) fail("Pinned Neon CLI command failed during " + operation);
+  if (raw) return result.stdout.trim();
+  try { return JSON.parse(result.stdout); }
+  catch { fail("Neon returned non-JSON output during " + operation); }
 }
 
 function deploy(slug, options) {
@@ -211,10 +214,10 @@ try {
   const owner = databases.find(item => item.name === database)?.owner_name;
   if (!/^[a-z_][a-z_0-9]*$/.test(owner ?? "")) fail("Expected a private database owner");
   step = "retrieving the protected connection URI";
-  const connection = neon(["connection-string", "--database-name", database, "--role-name", owner]);
-  const connectionUri = typeof connection === "string" ? connection :
-    connection?.uri ?? connection?.connection_uri ?? connection?.connection_string;
-  if (typeof connectionUri !== "string") fail("The Neon CLI did not return a connection URI");
+  const connection = neon(["connection-string", "--database-name", database, "--role-name", owner], {raw: true});
+  const uriLines = connection.split(/\r?\n/).filter(line => line.startsWith("postgresql://"));
+  if (uriLines.length !== 1) fail("The Neon CLI did not return one private connection URI");
+  const [connectionUri] = uriLines;
   let uri;
   try { uri = new URL(connectionUri); }
   catch { fail("The Neon CLI returned an invalid connection URI"); }
