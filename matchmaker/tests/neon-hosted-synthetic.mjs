@@ -19,6 +19,7 @@ const ref = "refs/heads/feature/request-to-squad-up-phase-3";
 const ingress = "phase3ingress";
 const worker = "phase3maintenance";
 const scheduleName = "phase3preflight";
+const coldOnly = process.env.PHASE3_COLD_ONLY === "true";
 const source = "matchmaker/requests/neon-hosted-runtime.mjs";
 const a = "100000000000000001";
 const b = "100000000000000002";
@@ -32,8 +33,8 @@ let failed = false;
 class PreflightFailure extends Error {}
 const fail = (reason) => { throw new PreflightFailure(reason); };
 
-async function read(path) {
-  const response = await fetch(api + path, {headers: {Authorization: "Bearer " + credential},
+async function read(path, method = "GET") {
+  const response = await fetch(api + path, {method, headers: {Authorization: "Bearer " + credential},
     signal: AbortSignal.timeout(10000), redirect: "error"});
   if (!response.ok) fail("Neon API refused a read with HTTP " + response.status);
   return response.json();
@@ -252,7 +253,8 @@ try {
   await control.connect();
   const {rows: [server]} = await control.query("select current_database() as db, current_setting('server_version_num')::int as version");
   if (server.db !== database || server.version < 180000 || server.version >= 190000) fail("Wrong database server");
-  const passwords = Object.fromEntries(Object.keys(roles).map(role => [role, randomBytes(32).toString("hex")]));
+  const runtimeRoles = coldOnly ? ["phase3_ingress"] : Object.keys(roles);
+  const passwords = Object.fromEntries(runtimeRoles.map(role => [role, randomBytes(32).toString("hex")]));
   step = "guarded migration and least-privilege runtime roles";
   await installRuntimeRoles(passwords);
   console.log("PASS: isolated PostgreSQL 18 migration and separate runtime privileges.");
@@ -274,12 +276,14 @@ try {
   } finally { await ingressCheck.end().catch(() => {}); }
   console.log("PASS: ingress PostgreSQL role accepted an isolated new replay claim.");
 
-  step = "authorizing a credential-free Neon Function deployment probe";
-  const probeDir = await mkdtemp(join(tmpdir(), "phase3-neon-"));
-  const probe = join(probeDir, "index.mjs");
-  await writeFile(probe, "export default () => new Response(null, {status: 503});\n");
-  neon(["functions", "deploy", ingress, "--src", probe, "--no-bundle", "--wait"]);
-  console.log("PASS: scoped credential deployed an inert Function with no project data access.");
+  if (!coldOnly) {
+    step = "authorizing a credential-free Neon Function deployment probe";
+    const probeDir = await mkdtemp(join(tmpdir(), "phase3-neon-"));
+    const probe = join(probeDir, "index.mjs");
+    await writeFile(probe, "export default () => new Response(null, {status: 503});\n");
+    neon(["functions", "deploy", ingress, "--src", probe, "--no-bundle", "--wait"]);
+    console.log("PASS: scoped credential deployed an inert Function with no project data access.");
+  }
 
   step = "synthetic HTTPS deployment, timing and private access";
   const keys = generateKeyPairSync("ed25519");
@@ -290,18 +294,36 @@ try {
   try {
     const root = deploy(ingress, ingressEnv);
     console.log("PASS: signed synthetic Function deployment receipt matched the isolated branch.");
-    step = "waiting for the active Neon revision to reject unsigned traffic";
-    let ready = false;
-    for (let attempt = 0; attempt < 12; attempt++) {
-      const probeResponse = await fetch(invokeUrl(root, "/interactions"), {
-        method: "POST", body: "{}", redirect: "error", signal: AbortSignal.timeout(4000)
-      });
-      if (probeResponse.status === 401) { ready = true; break; }
-      if (![502, 503, 504].includes(probeResponse.status))
-        fail("Readiness probe returned unexpected HTTP " + probeResponse.status);
-      await delay(1500);
+    if (coldOnly) {
+      step = "verifying that the isolated Neon compute is suspended before the first request";
+      const listed = neon(["triggers", "list"]);
+      if ((listed.triggers ?? listed).some(trigger => trigger.enabled !== false))
+        fail("A scheduled job could wake the compute during the cold test");
+      await control.end();
+      control = null;
+      await read("/endpoints/" + endpointId + "/suspend", "POST");
+      let idle = false;
+      for (let attempt = 0; attempt < 15; attempt++) {
+        const result = await read("/endpoints/" + endpointId);
+        if (result.endpoint?.current_state === "idle") { idle = true; break; }
+        await delay(1800);
+      }
+      if (!idle) fail("Did not observe the exact compute reach idle");
+      console.log("PASS: the Phase 3 database was suspended before the first signed request to the new revision.");
+    } else {
+      step = "waiting for the active Neon revision to reject unsigned traffic";
+      let ready = false;
+      for (let attempt = 0; attempt < 12; attempt++) {
+        const probeResponse = await fetch(invokeUrl(root, "/interactions"), {
+          method: "POST", body: "{}", redirect: "error", signal: AbortSignal.timeout(4000)
+        });
+        if (probeResponse.status === 401) { ready = true; break; }
+        if (![502, 503, 504].includes(probeResponse.status))
+          fail("Readiness probe returned unexpected HTTP " + probeResponse.status);
+        await delay(1500);
+      }
+      if (!ready) fail("Active Neon revision did not become ready within the bounded check");
     }
-    if (!ready) fail("Active Neon revision did not become ready within the bounded check");
     step = "hosted private reply and interaction deadline";
     const interactionId = syntheticInteractionId();
     const began = performance.now();
@@ -311,9 +333,11 @@ try {
     const elapsed = Math.round(performance.now() - began);
     const responseText = await response.text();
     if (response.status !== 200) {
-      const {rows: [claim]} = await control.query(
-        "select exists(select 1 from matchmaker_internal.discord_interaction_replays where interaction_id=$1) as made", [interactionId]);
-      console.error("Synthetic replay claim present: " + claim.made + ".");
+      if (control) {
+        const {rows: [claim]} = await control.query(
+          "select exists(select 1 from matchmaker_internal.discord_interaction_replays where interaction_id=$1) as made", [interactionId]);
+        console.error("Synthetic replay claim present: " + claim.made + ".");
+      }
       const category = /dynamic require|cannot find module|require is not defined/i.test(responseText)
         ? "module loading"
         : /isolated phase 3 database target required/i.test(responseText)
@@ -330,18 +354,30 @@ try {
       fail("Synthetic ingress did not return the private listing response");
     if (elapsed >= 3000) fail("Synthetic ingress exceeded the three-second deadline at " + elapsed + " ms");
     console.log("PASS: the first hosted synthetic interaction returned a private listing reply in " + elapsed + " ms.");
-    step = "hosted signed outsider refusal";
-    const denied = await fetch(invokeUrl(root, "/interactions"), {
-      ...signedPacket(keys, "100000000000000003", syntheticInteractionId()), signal: AbortSignal.timeout(4000)
-    });
-    if (denied.status !== 200) fail("Hosted outsider response had HTTP " + denied.status);
-    const blocked = await denied.json();
-    if (blocked?.data?.flags !== 64 || !/authorized testers/i.test(blocked.data.content ?? ""))
-      fail("Hosted outsider response did not match the private allowlist denial");
-    step = "hosted unsigned refusal";
-    const unsigned = await fetch(invokeUrl(root, "/interactions"), {method: "POST", body:"{}", signal: AbortSignal.timeout(4000)});
-    if (unsigned.status !== 401) fail("Hosted unsigned response had HTTP " + unsigned.status);
-    console.log("PASS: hosted outsider and unsigned requests were denied.");
+    if (coldOnly) console.log("PASS: the confirmed cold-database signed response met the three-second deadline.");
+    if (coldOnly) {
+      step = "cold test rollback";
+      const disabled = rollbackIngress();
+      const receipt = await fetch(invokeUrl(disabled, "/interactions"), {
+        ...signedPacket(keys, a, syntheticInteractionId()), signal: AbortSignal.timeout(5000)
+      });
+      if (receipt.status !== 503) fail("Cold test rollback did not close ingress");
+      console.log("PASS: cold test ingress disabled after the sample.");
+      rollbackIngress = null;
+    } else {
+      step = "hosted signed outsider refusal";
+      const denied = await fetch(invokeUrl(root, "/interactions"), {
+        ...signedPacket(keys, "100000000000000003", syntheticInteractionId()), signal: AbortSignal.timeout(4000)
+      });
+      if (denied.status !== 200) fail("Hosted outsider response had HTTP " + denied.status);
+      const blocked = await denied.json();
+      if (blocked?.data?.flags !== 64 || !/authorized testers/i.test(blocked.data.content ?? ""))
+        fail("Hosted outsider response did not match the private allowlist denial");
+      step = "hosted unsigned refusal";
+      const unsigned = await fetch(invokeUrl(root, "/interactions"), {method: "POST", body:"{}", signal: AbortSignal.timeout(4000)});
+      if (unsigned.status !== 401) fail("Hosted unsigned response had HTTP " + unsigned.status);
+      console.log("PASS: hosted outsider and unsigned requests were denied.");
+    }
   } catch (error) {
     failed = true;
     console.error("Phase 3 problem during " + step + ".");
@@ -349,57 +385,59 @@ try {
     if (rollbackIngress) { rollbackIngress(); rollbackIngress = null; }
   }
 
-  step = "native scheduled cleanup and safe rollback";
-  const workerEnv = {...dbEnv("phase3_maintenance"), PHASE3_FUNCTION: "maintenance"};
-  deploy(worker, {...workerEnv, PHASE3_TRIGGER_ID: "trigger-unconfigured"});
-  const listed = neon(["triggers", "list"]);
-  const owned = (listed.triggers ?? listed).filter(trigger => trigger.name === scheduleName);
-  if (owned.length > 1) fail("Duplicate synthetic schedules");
-  if (owned.length === 1) {
-    triggerId = owned[0].trigger_id ?? owned[0].id;
-  } else {
-    const made = neon(["triggers","create","--function-slug",worker,"--name",scheduleName,"--cron","* * * * *",
-      "--function-path","/schedule","--enabled","false"]);
-    triggerId = (made.trigger ?? made).trigger_id ?? (made.trigger ?? made).id;
+  if (!coldOnly) {
+    step = "native scheduled cleanup and safe rollback";
+    const workerEnv = {...dbEnv("phase3_maintenance"), PHASE3_FUNCTION: "maintenance"};
+    deploy(worker, {...workerEnv, PHASE3_TRIGGER_ID: "trigger-unconfigured"});
+    const listed = neon(["triggers", "list"]);
+    const owned = (listed.triggers ?? listed).filter(trigger => trigger.name === scheduleName);
+    if (owned.length > 1) fail("Duplicate synthetic schedules");
+    if (owned.length === 1) {
+      triggerId = owned[0].trigger_id ?? owned[0].id;
+    } else {
+      const made = neon(["triggers","create","--function-slug",worker,"--name",scheduleName,"--cron","* * * * *",
+        "--function-path","/schedule","--enabled","false"]);
+      triggerId = (made.trigger ?? made).trigger_id ?? (made.trigger ?? made).id;
+    }
+    if (!/^trigger-[a-z0-9-]+$/.test(triggerId ?? "")) fail("Malformed schedule ID");
+    neon(["triggers","update",triggerId,"--enabled","false"]);
+    const maintenance = deploy(worker, {...workerEnv, PHASE3_TRIGGER_ID: triggerId});
+    const unauthenticated = await fetch(invokeUrl(maintenance, "/schedule"), {method: "POST", body:"{}",
+      signal: AbortSignal.timeout(4000)});
+    if (unauthenticated.status !== 401) fail("The hosted schedule route did not reject unsigned traffic");
+  
+    await control.query("delete from matchmaker_requests.requests where sender=$1 and recipient=$2", [a,b]);
+    const { rows: initial } = await control.query(`insert into matchmaker_requests.requests
+       (sender,recipient,sender_username,recipient_username,listing_reference,game,platform,preset,status,created_at,expires_at,resolved_at)
+       values ($1,$2,'sample_sender','sample_recipient',gen_random_uuid(),'COD TEST','Xbox',0,
+         'accepted',clock_timestamp()-interval '80 hours',clock_timestamp()-interval '78 hours',clock_timestamp()-interval '73 hours'),
+       ($1,$2,'sample_sender','sample_recipient',gen_random_uuid(),'COD TEST','Xbox',0,
+         'accepted',clock_timestamp()-interval '3 hours',clock_timestamp()-interval '1 hour',clock_timestamp()-interval '1 hour')
+       returning id`, [a,b]);
+    const before = (await control.query("select cycles from matchmaker_internal.phase3_preflight_runs")).rows[0]?.cycles ?? 0;
+    neon(["triggers","update",triggerId,"--enabled","true"]);
+    const first = await waitForCycle(before);
+    const retained = (await control.query("select id from matchmaker_requests.requests where sender=$1 and recipient=$2", [a,b])).rows;
+    assert.deepEqual(retained.map(row => row.id), [initial[1].id]);
+    console.log("PASS: native schedule purged the expired connection and preserved the in-window connection.");
+  
+    step = "verifying the isolated ingress pause";
+    neon(["triggers","update",triggerId,"--enabled","false"]);
+    const paused = deploy(ingress, {...ingressEnv, PHASE3_INGRESS_ENABLED: "false"});
+    const unavailable = await fetch(invokeUrl(paused, "/interactions"), {
+      ...signedPacket(keys, a, syntheticInteractionId()), signal: AbortSignal.timeout(5000)
+    });
+    if (unavailable.status !== 503) fail("The paused ingress did not return HTTP 503");
+    console.log("PASS: synthetic ingress was disabled before restarting the scheduled worker.");
+    rollbackIngress = null;
+    step = "scheduled restart and departure recovery";
+    deploy(worker, {...workerEnv, PHASE3_TRIGGER_ID: triggerId, PHASE3_SIMULATE_DEPARTURE: "true"});
+    neon(["triggers","update",triggerId,"--enabled","true"]);
+    await waitForCycle(first.cycles, first.removed + 1);
+    const remaining = await control.query("select 1 from matchmaker_requests.requests where sender=$1 and recipient=$2", [a,b]);
+    if (remaining.rowCount !== 0) fail("Simulated departure records remained visible");
+    console.log("PASS: signed ingress was paused while the redeployed worker recovered and cleaned up a simulated departure.");
   }
-  if (!/^trigger-[a-z0-9-]+$/.test(triggerId ?? "")) fail("Malformed schedule ID");
-  neon(["triggers","update",triggerId,"--enabled","false"]);
-  const maintenance = deploy(worker, {...workerEnv, PHASE3_TRIGGER_ID: triggerId});
-  const unauthenticated = await fetch(invokeUrl(maintenance, "/schedule"), {method: "POST", body:"{}",
-    signal: AbortSignal.timeout(4000)});
-  if (unauthenticated.status !== 401) fail("The hosted schedule route did not reject unsigned traffic");
-
-  await control.query("delete from matchmaker_requests.requests where sender=$1 and recipient=$2", [a,b]);
-  const { rows: initial } = await control.query(`insert into matchmaker_requests.requests
-     (sender,recipient,sender_username,recipient_username,listing_reference,game,platform,preset,status,created_at,expires_at,resolved_at)
-     values ($1,$2,'sample_sender','sample_recipient',gen_random_uuid(),'COD TEST','Xbox',0,
-       'accepted',clock_timestamp()-interval '80 hours',clock_timestamp()-interval '78 hours',clock_timestamp()-interval '73 hours'),
-     ($1,$2,'sample_sender','sample_recipient',gen_random_uuid(),'COD TEST','Xbox',0,
-       'accepted',clock_timestamp()-interval '3 hours',clock_timestamp()-interval '1 hour',clock_timestamp()-interval '1 hour')
-     returning id`, [a,b]);
-  const before = (await control.query("select cycles from matchmaker_internal.phase3_preflight_runs")).rows[0]?.cycles ?? 0;
-  neon(["triggers","update",triggerId,"--enabled","true"]);
-  const first = await waitForCycle(before);
-  const retained = (await control.query("select id from matchmaker_requests.requests where sender=$1 and recipient=$2", [a,b])).rows;
-  assert.deepEqual(retained.map(row => row.id), [initial[1].id]);
-  console.log("PASS: native schedule purged the expired connection and preserved the in-window connection.");
-
-  step = "verifying the isolated ingress pause";
-  neon(["triggers","update",triggerId,"--enabled","false"]);
-  const paused = deploy(ingress, {...ingressEnv, PHASE3_INGRESS_ENABLED: "false"});
-  const unavailable = await fetch(invokeUrl(paused, "/interactions"), {
-    ...signedPacket(keys, a, syntheticInteractionId()), signal: AbortSignal.timeout(5000)
-  });
-  if (unavailable.status !== 503) fail("The paused ingress did not return HTTP 503");
-  console.log("PASS: synthetic ingress was disabled before restarting the scheduled worker.");
-  rollbackIngress = null;
-  step = "scheduled restart and departure recovery";
-  deploy(worker, {...workerEnv, PHASE3_TRIGGER_ID: triggerId, PHASE3_SIMULATE_DEPARTURE: "true"});
-  neon(["triggers","update",triggerId,"--enabled","true"]);
-  await waitForCycle(first.cycles, first.removed + 1);
-  const remaining = await control.query("select 1 from matchmaker_requests.requests where sender=$1 and recipient=$2", [a,b]);
-  if (remaining.rowCount !== 0) fail("Simulated departure records remained visible");
-  console.log("PASS: signed ingress was paused while the redeployed worker recovered and cleaned up a simulated departure.");
 } catch (error) {
   failed = true;
   console.error("Phase 3 stopped during " + step + ".");
