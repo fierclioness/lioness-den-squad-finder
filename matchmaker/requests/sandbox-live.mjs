@@ -70,7 +70,9 @@ try{
   if(guilds.length!==1)throw Error("Use a bot installed only in the isolated server");
   const guild=guilds[0];
   const members=await guild.members.fetch({time:15000});
-  const accounts=verifySandboxGuild({guilds,members:[...members.values()].map(m=>m.user),appId:app.id});
+  const accounts=verifySandboxGuild({
+    guilds,members:[...members.values()].map(m=>m.user),appId:app.id,appOwnerId:app.owner.id
+  });
   if(!guild.available)throw Error("The sandbox guild is unavailable");
 
   phase="test channel and room permissions";

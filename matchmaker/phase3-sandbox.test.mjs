@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {assertSandboxApplication,allowedSyntheticListing,SANDBOX_APP,SANDBOX_GUILD,verifySandboxGuild} from "./requests/sandbox.mjs";
+import {assertSandboxApplication,allowedSyntheticListing,SANDBOX_APP,SANDBOX_APP_ID,SANDBOX_GUILD,verifySandboxGuild} from "./requests/sandbox.mjs";
 
-const app={id:"100000000000000601",name:SANDBOX_APP,bot_public:false,interactions_endpoint_url:null};
-const owner={id:"100000000000000602",username:"fierclioness",bot:false};
+const owner={id:"100000000000000602",username:"fierclioness_test",bot:false};
+const app={id:SANDBOX_APP_ID,name:SANDBOX_APP,bot_public:false,interactions_endpoint_url:null,owner:{id:owner.id}};
 const tester={id:"100000000000000603",username:"ctrlaltdefeat",bot:false};
 const guild={id:"100000000000000604",name:SANDBOX_GUILD,ownerId:owner.id};
 const bot={id:app.id,username:"phase3test",bot:true};
@@ -11,18 +11,21 @@ const bot={id:app.id,username:"phase3test",bot:true};
 test("Phase 3 refuses existing application IDs and HTTP endpoint reuse",()=>{
   assert.doesNotThrow(()=>assertSandboxApplication(app));
   for(const override of [
-    {id:"1572772707542507580"},{id:"1571640884087357510"},{bot_public:true},
+    {id:"1572772707542507580"},{id:"1571640884087357510"},{id:"100000000000000610"},
+    {bot_public:true},{owner:null},{team:{id:"100000000000000611"}},
     {interactions_endpoint_url:"https://example.invalid/existing"}
   ])assert.throws(()=>assertSandboxApplication({...app,...override}));
 });
 
 test("Phase 3 admits exactly its owner and CtrlAltDefeat as human test users",()=>{
-  const payload={guilds:[guild],members:[owner,tester,bot],appId:app.id};
+  const payload={guilds:[guild],members:[owner,tester,bot],appId:app.id,appOwnerId:app.owner.id};
   assert.deepEqual(verifySandboxGuild(payload).accountIds,new Set([owner.id,tester.id]));
   for(const bad of [
     {guilds:[{...guild,id:"1546529497925296199"}]},
     {guilds:[guild,{...guild,id:"100000000000000609"}]},
     {guilds:[{...guild,ownerId:tester.id}]},
+    {appOwnerId:tester.id},
+    {appOwnerId:undefined},
     {members:[owner,{...tester,bot:true},bot]},
     {members:[owner,{...tester,username:"unapproved"},bot]},
     {members:[owner,tester,bot,{id:"100000000000000605",username:"unapproved",bot:false}]}

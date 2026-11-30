@@ -5,6 +5,8 @@ on:
       - feature/request-to-squad-up-phase-3
     paths:
       - .github/workflows/matchmaker-phase3-live.yml
+      - matchmaker/requests/sandbox-live.mjs
+      - matchmaker/requests/sandbox.mjs
 
 permissions:
   contents: read
