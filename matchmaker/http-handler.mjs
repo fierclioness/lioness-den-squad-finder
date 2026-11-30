@@ -3,6 +3,7 @@
 // No public posting, persistence, Discord bot token or live deployment.
 // A future dispatch callback MUST implement authorization, durable state and publish safety.
 import {makeDiscordVerifier} from "./discord-webcrypto-verifier.mjs";
+import {renderRequestComponents} from "./requests/components.mjs";
 
 const GUILD="1546529497925296199";
 const SNOWFLAKE=/^\d{15,22}$/;
@@ -48,8 +49,10 @@ async function readLimitedBody(request,timeoutMs){
 const JSON_HEADERS={"content-type":"application/json; charset=utf-8","cache-control":"no-store"};
 const json=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:JSON_HEADERS});
 const ephemeral=content=>({type:4,data:{flags:64,content,allowed_mentions:{parse:[]}}});
-export function makeMatchmakerHttpHandler({publicKeyHex,claimReplay,dispatch,enabled=false,allowedTesterIds=null,clock=()=>Date.now(),bodyReadTimeoutMs=DEFAULT_BODY_READ_TIMEOUT_MS}){
+export function makeMatchmakerHttpHandler({publicKeyHex,claimReplay,dispatch,enabled=false,allowedTesterIds=null,clock=()=>Date.now(),bodyReadTimeoutMs=DEFAULT_BODY_READ_TIMEOUT_MS,requestsEnabled=false}){
  if(typeof enabled!=="boolean")throw Error("Invalid command feature gate");
+ if(typeof requestsEnabled!=="boolean"||(requestsEnabled&&!enabled))
+  throw Error("Invalid private requests feature gate");
  if(!Number.isInteger(bodyReadTimeoutMs)||bodyReadTimeoutMs<25||bodyReadTimeoutMs>2000)
   throw Error("Invalid Discord body read timeout");
  if(allowedTesterIds!==null && (!(allowedTesterIds instanceof Set)||[...allowedTesterIds].some(id=>typeof id!=="string"||!SNOWFLAKE.test(id))))
@@ -93,12 +96,14 @@ export function makeMatchmakerHttpHandler({publicKeyHex,claimReplay,dispatch,ena
   // Restrict any future dispatcher to explicitly recognized signed command types.
   const command=interaction.type===2 && interaction.data?.name==="squad";
   const component=interaction.type===3 && typeof interaction.data?.custom_id==="string"
-    && interaction.data.custom_id.startsWith("mm:");
+    && (interaction.data.custom_id.startsWith("mm:") ||
+        (requestsEnabled && interaction.data.custom_id.startsWith("rs:")));
   if(!command && !component)return json(ephemeral("Unsupported Matchmaker action."));
   try{
    const result=await dispatch({
      interactionId:interaction.id,
      memberId,
+     ...(requestsEnabled?{username:interaction.member.user.username}:{}),
      guildId:interaction.guild_id,
      type:interaction.type,
      data:interaction.data
@@ -111,6 +116,10 @@ export function makeMatchmakerHttpHandler({publicKeyHex,claimReplay,dispatch,ena
       result.content.length===0 || result.content.length>1850)
     return json(ephemeral("Matchmaker couldn't safely display that response. Please create a fresh request."));
    const output=ephemeral(result.content);
+   if(requestsEnabled && result.requestComponents?.length){
+    output.data.components=renderRequestComponents(result.requestComponents);
+    return json(output);
+   }
    // Only a tightly validated ephemeral Confirm/Cancel row is allowed.
    // Never pass untrusted component data through from a dispatcher.
    if(Array.isArray(result.buttons) && result.buttons.length===2 &&

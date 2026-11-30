@@ -7,6 +7,7 @@ on:
   push:
     branches:
       - 'feature/den-matchmaker-mvp-2026-11-18'
+      - 'feature/request-to-squad-up-phase-3'
     paths:
       - 'matchmaker/**'
       - '.github/workflows/matchmaker-postgres.yml'
@@ -69,3 +70,7 @@ jobs:
         run: node matchmaker/tests/signed-http-postgres-integration.mjs
       - name: Test outbox persistence with mocked Discord posting
         run: node matchmaker/tests/postgres-discord-publisher-integration.mjs
+      - name: Install Phase 3 schema in disposable PostgreSQL
+        run: psql -X -v ON_ERROR_STOP=1 -f matchmaker/requests/schema.review.sql
+      - name: Exercise squad requests with signed synthetic actors and mocked Discord
+        run: node matchmaker/tests/requests-postgres-integration.mjs

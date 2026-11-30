@@ -40,3 +40,16 @@ export function validateManifest(){
   throw new Error("Discord choice cap exceeded");
  return true;
 }
+
+// Separate draft registration shape. The existing staging registration still
+// uses squadCommand and retains its current four subcommands.
+export const squadRequestCommand={
+  ...squadCommand,
+  options:[...squadCommand.options,{
+    type:1,name:"requests",description:"Open your private squad requests inbox and settings",
+    options:[
+      {type:6,name:"block",description:"Block squad requests with this member",required:false},
+      {type:6,name:"unblock",description:"Remove your block for this member",required:false}
+    ]
+  }]
+};

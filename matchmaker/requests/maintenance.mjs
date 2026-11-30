@@ -1,0 +1,72 @@
+const discordId = /^[0-9]{15,22}$/;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const REQUEST_NOTICE = "You have an update in Den Matchmaker. Open /squad requests in The Lioness Den to view it privately. 💕";
+
+export function makeRequestNoticeWorker({store,sendNotice}) {
+  if(typeof sendNotice!=="function")throw Error("A dedicated DM transport is required");
+  return async function deliverOne(){
+    const job=await store.claimNotice();
+    if(!job)return "idle";
+    if(!uuid.test(job.id)||typeof job.member_id!=="string"||!discordId.test(job.member_id))
+      throw Error("Invalid notification claim");
+    if(!await store.canDeliver(job.id,job.member_id)){
+      await store.finishNotice(job.id,false);
+      return "unavailable";
+    }
+    let sent=false;
+    try{sent=(await sendNotice(job.member_id))===true;}catch{
+      // A timeout can happen after Discord accepted the message. Leave a
+      // terminal outcome so repeated worker runs cannot send a duplicate.
+    }
+    await store.finishNotice(job.id,sent);
+    return sent?"sent":"unavailable";
+  };
+}
+
+// Bind only to a trusted Discord Gateway session. The REST reconciliation
+// path covers a failed or missed session, but inconclusive lookups never delete.
+export function makeRequestMembership({store,guildId,lookupMember}) {
+  if(typeof guildId!=="string"||!discordId.test(guildId)||typeof lookupMember!=="function")
+    throw Error("Verified guild member access is required");
+  let cursor="";
+  return Object.freeze({
+    async onGatewayEvent(event){
+      const member=event?.d?.user?.id;
+      if(event?.t!=="GUILD_MEMBER_REMOVE"||event.d.guild_id!==guildId||
+         typeof member!=="string"||!discordId.test(member))return false;
+      await store.memberLeft(member);
+      return true;
+    },
+    async reconcile(limit=25){
+      if(!Number.isInteger(limit)||limit<1||limit>100)throw Error("Invalid reconcile batch");
+      const ids=(await store.trackedMembers()).sort();
+      const start=ids.findIndex(id=>id>cursor);
+      const offset=start<0?0:start;
+      const batch=ids.slice(offset,offset+limit);
+      cursor=offset+batch.length>=ids.length?"":batch.at(-1);
+      let removed=0;
+      for(const member of batch){
+        let membership;
+        try{membership=await lookupMember(member);}catch{continue;}
+        if(membership==="departed"){
+          await store.memberLeft(member);
+          removed++;
+        }
+      }
+      return {checked:batch.length,removed};
+    }
+  });
+}
+
+// Invoke from the isolated, authenticated maintenance scheduler after review.
+// This is separate from the existing listing purge and any public post worker.
+export function makeRequestMaintenance({store,membership,deliverOne}) {
+  if(typeof store?.cleanup!=="function"||typeof membership?.reconcile!=="function"||
+     typeof deliverOne!=="function")throw Error("Incomplete request maintenance configuration");
+  return async function runCycle(){
+    await store.cleanup();
+    const members=await membership.reconcile();
+    const notifications=await deliverOne();
+    return {members,notifications};
+  };
+}

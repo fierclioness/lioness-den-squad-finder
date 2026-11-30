@@ -10,6 +10,7 @@ on:
   push:
     branches:
       - 'feature/den-matchmaker-mvp-2026-11-18'
+      - 'feature/request-to-squad-up-phase-3'
     paths:
       - 'matchmaker/**'
       - 'supabase/functions/den-matchmaker-worker/**'
