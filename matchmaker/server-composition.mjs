@@ -8,16 +8,16 @@ import {makeResponseTimingProbe} from "./response-timing.mjs";
 import {makeRequestDispatcher} from "./requests/dispatcher.mjs";
 import {makeRequestStore} from "./requests/store.mjs";
 
-/** @param {{publicKeyHex:string,query:Function,enabled?:boolean,publishingEnabled?:boolean,allowedTesterIds?:Set<string>|null,clock?:()=>number,onTiming?:(result:any)=>void,requestsEnabled?:boolean,requestRoomLinks?:Record<string,string>}} config */
-export function makeMatchmakerServer({publicKeyHex,query,enabled=false,publishingEnabled=false,allowedTesterIds=null,clock=()=>Date.now(),onTiming=()=>{},requestsEnabled=false,requestRoomLinks={}}){
+/** @param {{publicKeyHex:string,query:Function,enabled?:boolean,publishingEnabled?:boolean,allowedTesterIds?:Set<string>|null,clock?:()=>number,onTiming?:(result:any)=>void,requestsEnabled?:boolean,requestRoomLinks?:Record<string,string>,guildId?:string}} config */
+export function makeMatchmakerServer({publicKeyHex,query,enabled=false,publishingEnabled=false,allowedTesterIds=null,clock=()=>Date.now(),onTiming=()=>{},requestsEnabled=false,requestRoomLinks={},guildId}){
   if (typeof query !== "function") throw Error("Private database query connector required");
   if (enabled !== true && enabled !== false) throw Error("Feature gate must be a boolean");
   if (typeof publishingEnabled !== "boolean" || (publishingEnabled && !enabled))
     throw Error("Publishing requires an explicitly enabled, reviewed command flow");
   if (typeof requestsEnabled !== "boolean" || (requestsEnabled && (!enabled || publishingEnabled || !allowedTesterIds?.size)))
     throw Error("Squad requests require explicitly authorized private testing");
-  const store=makePostgresMatchmakerStore({query,publishingEnabled});
-  const existing=makeMatchmakerDispatcher({store,publishingEnabled});
+  const store=makePostgresMatchmakerStore({query,publishingEnabled,guildId});
+  const existing=makeMatchmakerDispatcher({store,publishingEnabled,guildId});
   const requests=requestsEnabled?makeRequestDispatcher({
     store:makeRequestStore({query,allowedTesterIds}),listingStore:store,roomLinks:requestRoomLinks
   }):null;
@@ -28,7 +28,8 @@ export function makeMatchmakerServer({publicKeyHex,query,enabled=false,publishin
     dispatch:requests?async input=>(await requests(input))??existing(input):existing,
     enabled,
     allowedTesterIds,
-    requestsEnabled
+    requestsEnabled,
+    guildId
   });
   return makeResponseTimingProbe({handler,onResult:onTiming});
 }

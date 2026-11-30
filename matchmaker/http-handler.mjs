@@ -49,8 +49,9 @@ async function readLimitedBody(request,timeoutMs){
 const JSON_HEADERS={"content-type":"application/json; charset=utf-8","cache-control":"no-store"};
 const json=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:JSON_HEADERS});
 const ephemeral=content=>({type:4,data:{flags:64,content,allowed_mentions:{parse:[]}}});
-export function makeMatchmakerHttpHandler({publicKeyHex,claimReplay,dispatch,enabled=false,allowedTesterIds=null,clock=()=>Date.now(),bodyReadTimeoutMs=DEFAULT_BODY_READ_TIMEOUT_MS,requestsEnabled=false}){
+export function makeMatchmakerHttpHandler({publicKeyHex,claimReplay,dispatch,enabled=false,allowedTesterIds=null,clock=()=>Date.now(),bodyReadTimeoutMs=DEFAULT_BODY_READ_TIMEOUT_MS,requestsEnabled=false,guildId=GUILD}){
  if(typeof enabled!=="boolean")throw Error("Invalid command feature gate");
+ if(typeof guildId!=="string"||!SNOWFLAKE.test(guildId))throw Error("Invalid guild scope");
  if(typeof requestsEnabled!=="boolean"||(requestsEnabled&&!enabled))
   throw Error("Invalid private requests feature gate");
  if(!Number.isInteger(bodyReadTimeoutMs)||bodyReadTimeoutMs<25||bodyReadTimeoutMs>2000)
@@ -86,7 +87,7 @@ export function makeMatchmakerHttpHandler({publicKeyHex,claimReplay,dispatch,ena
   // Discord snowflakes are exact strings. Converting a JSON number to String
   // can lose precision and accidentally match a different allowlisted actor.
   const memberId=interaction.member?.user?.id;
-  if(interaction.guild_id!==GUILD || typeof memberId!=="string" ||
+  if(interaction.guild_id!==guildId || typeof memberId!=="string" ||
      !SNOWFLAKE.test(memberId))
    return json(ephemeral("The Den Matchmaker is for Lioness Den members only."));
   if(testerIds!==null && !testerIds.has(memberId))

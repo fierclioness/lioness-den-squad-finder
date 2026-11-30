@@ -4,17 +4,17 @@ import {validateDraft,formatPreview,formatGamingPreferences} from "./matchmaker-
 const guild="1546529497925296199";
 const fields=["game","platform","vibe","mic","timezone","availability"];
 const option=(options,name)=>options.find(x=>x?.name===name)?.value;
-export function makeMatchmakerDispatcher({store,publishingEnabled=false}){
+export function makeMatchmakerDispatcher({store,publishingEnabled=false,guildId=guild}){
  const methods=["prepare","confirm","cancel","mine","list","close"];
  if(!store||methods.some(k=>typeof store[k]!=="function"))throw Error("Complete trusted storage adapter required");
  if(typeof publishingEnabled!=="boolean")throw Error("Publishing feature flag must be a boolean");
  return async input=>{
   // Discord snowflakes are opaque decimal strings. Numeric IDs can lose
   // precision and must never be used to authorize a member's storage actions.
-  if(input?.guildId!==guild || typeof input.memberId!=="string" ||
+  if(input?.guildId!==guildId || typeof input.memberId!=="string" ||
      !/^\d{15,22}$/.test(input.memberId))
    throw Error("Invalid signed actor");
-  const actor={guildId:guild,memberId:input.memberId},data=input.data;
+  const actor={guildId,memberId:input.memberId},data=input.data;
   if(input.type===2&&data?.name==="squad"){
    const sub=data.options?.[0];
    if(sub?.name==="create"){

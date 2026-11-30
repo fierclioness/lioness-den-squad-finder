@@ -14,7 +14,7 @@ const options={host:"localhost",database:"matchmaker_test",port:Number(process.e
   user:process.env.PGUSER,password:process.env.PGPASSWORD};
 const clients=[new pg.Client(options),new pg.Client(options)];
 const a="100000000000000001",b="100000000000000002",outsider="100000000000000003";
-const guild="1546529497925296199";
+const guild="100000000000000800";
 const names={[a]:"alpha.tester",[b]:"bravo_tester",[outsider]:"unapproved"};
 const audience=new Set([a,b]);
 const keys=generateKeyPairSync("ed25519");
@@ -34,7 +34,7 @@ const query=(sql,params)=>clients[0].query(sql,params);
 const otherQuery=(sql,params)=>clients[1].query(sql,params);
 const store=makeRequestStore({query,allowedTesterIds:audience});
 const otherStore=makeRequestStore({query:otherQuery,allowedTesterIds:audience});
-const handler=makeMatchmakerServer({query,publicKeyHex,enabled:true,allowedTesterIds:audience,requestsEnabled:true,
+const handler=makeMatchmakerServer({query,publicKeyHex,guildId:guild,enabled:true,allowedTesterIds:audience,requestsEnabled:true,
   requestRoomLinks:{"Squad Room 1":"https://discord.com/channels/"+guild+"/100000000000000020"}});
 function components(body){return (body.data.components??[]).flatMap(row=>row.components);}
 function button(body,label){
@@ -97,11 +97,13 @@ try{
   }
   assert.equal(squadCommand.options.length,4);
   assert.equal(squadRequestCommand.options.at(-1).name,"requests");
-  const base=makeMatchmakerServer({query,publicKeyHex,enabled:true,allowedTesterIds:new Set([a])});
+  const base=makeMatchmakerServer({query,publicKeyHex,guildId:guild,enabled:true,allowedTesterIds:new Set([a])});
   assert.match((await reply(a,cmd("mine"),base)).data.content,/don.t have an active gaming listing/);
   assert.equal(components(await reply(a,cmd("list"),base)).length,0);
   assert.match((await reply(a,press("rs:inbox:0"),base)).data.content,/Unsupported/);
   assert.match((await reply(outsider,cmd("requests"))).data.content,/authorized testers/);
+  const wrongGuild=await reply(a,{...cmd("requests"),guild_id:"1546529497925296199"});
+  assert.match(wrongGuild.data.content,/Lioness Den members only/);
   const listingB=await addListing(b);
   const listingA=await addListing(a,"Sea of Thieves");
 
