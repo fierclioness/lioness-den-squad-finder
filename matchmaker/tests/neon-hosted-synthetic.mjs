@@ -370,7 +370,10 @@ try {
         ...signedPacket(keys, "100000000000000003", syntheticInteractionId()), signal: AbortSignal.timeout(4000)
       });
       if (denied.status !== 200) fail("Hosted outsider response had HTTP " + denied.status);
-      const blocked = await denied.json();
+      const deniedText = await denied.text();
+      let blocked;
+      try { blocked = JSON.parse(deniedText); }
+      catch { fail("Hosted outsider reply was not JSON (body length " + deniedText.length + ")"); }
       if (blocked?.data?.flags !== 64 || !/authorized testers/i.test(blocked.data.content ?? ""))
         fail("Hosted outsider response did not match the private allowlist denial");
       step = "hosted unsigned refusal";
@@ -387,7 +390,8 @@ try {
 
   if (!coldOnly) {
     step = "native scheduled cleanup and safe rollback";
-    const workerEnv = {...dbEnv("phase3_maintenance"), PHASE3_FUNCTION: "maintenance"};
+    const workerEnv = {...dbEnv("phase3_maintenance"), PHASE3_FUNCTION: "maintenance",
+      PHASE3_SIMULATE_DEPARTURE: "false"};
     deploy(worker, {...workerEnv, PHASE3_TRIGGER_ID: "trigger-unconfigured"});
     const listed = neon(["triggers", "list"]);
     const owned = (listed.triggers ?? listed).filter(trigger => trigger.name === scheduleName);
@@ -418,7 +422,9 @@ try {
     neon(["triggers","update",triggerId,"--enabled","true"]);
     const first = await waitForCycle(before);
     const retained = (await control.query("select id from matchmaker_requests.requests where sender=$1 and recipient=$2", [a,b])).rows;
-    assert.deepEqual(retained.map(row => row.id), [initial[1].id]);
+    if (retained.length !== 1 || retained[0].id !== initial[1].id)
+      fail("Expected only the in-window connection after scheduled retention");
+
     console.log("PASS: native schedule purged the expired connection and preserved the in-window connection.");
   
     step = "verifying the isolated ingress pause";
@@ -431,12 +437,25 @@ try {
     console.log("PASS: synthetic ingress was disabled before restarting the scheduled worker.");
     rollbackIngress = null;
     step = "scheduled restart and departure recovery";
+    await control.query(`insert into matchmaker_requests.preferences(member_id,dm_opt_in)
+      values($1,false) on conflict(member_id) do update set dm_opt_in=false`, [b]);
     deploy(worker, {...workerEnv, PHASE3_TRIGGER_ID: triggerId, PHASE3_SIMULATE_DEPARTURE: "true"});
     neon(["triggers","update",triggerId,"--enabled","true"]);
-    await waitForCycle(first.cycles, first.removed + 1);
+    const recovered = await waitForCycle(first.cycles, first.removed + 1);
     const remaining = await control.query("select 1 from matchmaker_requests.requests where sender=$1 and recipient=$2", [a,b]);
-    if (remaining.rowCount !== 0) fail("Simulated departure records remained visible");
+    const preferences = await control.query("select 1 from matchmaker_requests.preferences where member_id=$1", [b]);
+    if (remaining.rowCount !== 0 || preferences.rowCount !== 0) fail("Simulated departure records remained visible");
     console.log("PASS: signed ingress was paused while the redeployed worker recovered and cleaned up a simulated departure.");
+
+    step = "scheduled disposal of synthetic replay claims";
+    const syntheticIdPattern = "^1000000000[0-9]{8,9}$";
+    await control.query(`update matchmaker_internal.discord_interaction_replays
+      set received_at=clock_timestamp()- interval '20 minutes', expires_at=clock_timestamp()- interval '6 minutes'
+      where interaction_id ~ $1`, [syntheticIdPattern]);
+    await waitForCycle(recovered.cycles);
+    const remainingClaims = await control.query("select 1 from matchmaker_internal.discord_interaction_replays where interaction_id ~ $1", [syntheticIdPattern]);
+    if (remainingClaims.rowCount !== 0) fail("Synthetic replay claims were not removed by the scheduler");
+    console.log("PASS: native retention disposed of the expired synthetic replay claims.");
   }
 } catch (error) {
   failed = true;
