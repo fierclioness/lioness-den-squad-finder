@@ -294,14 +294,17 @@ try{
     if(url.endsWith("/messages"))return Response.json({id:"100000000000000031",channel_id:"100000000000000030"});
     return departed?Response.json({code:10007},{status:404}):Response.json({user:{id:b}});
   }});
-  assert.equal(await transport.sendNotice(b),true);
+  assert.equal(await transport.sendNotice(b,async()=>false),false);
+  assert.ok(calls.every(call=>!call.url.endsWith("/messages")),"A late opt-out prevents sending");
+  calls.length=0;
+  assert.equal(await transport.sendNotice(b,async()=>true),true);
   assert.deepEqual(calls[2].body,{content:REQUEST_NOTICE,allowed_mentions:{parse:[]}});
   departed=true;
   assert.equal(await transport.lookupMember(b),"departed");
   const invalid=makeRequestDiscordTransport({guildId:guild,enabled:true,botToken:"test.token.for.mock.only",
     fetchFn:async()=>Response.json({code:10004},{status:404})});
   assert.equal(await invalid.lookupMember(b),"unknown");
-  assert.equal(await invalid.sendNotice(b),false);
+  assert.equal(await invalid.sendNotice(b,async()=>true),false);
   console.log("Passed trusted departure and REST reconciliation with uncertain results, and simulated generic Discord DMs");
 }finally{
   await Promise.all(clients.map(c=>c.end()));

@@ -32,13 +32,14 @@ export function makeRequestDiscordTransport({botToken,guildId,fetchFn,enabled=fa
   }
   return Object.freeze({
     lookupMember,
-    async sendNotice(member){
-      if(await lookupMember(member)!=="present")return false;
+    async sendNotice(member,canDeliver){
+      if(typeof canDeliver!=="function"||await lookupMember(member)!=="present")return false;
       const dm=await call("/users/@me/channels","POST",{recipient_id:member});
       const channel=dm.data;
       if(dm.status!==200||channel?.type!==1||typeof channel.id!=="string"||
          !discordId.test(channel.id)||channel.recipients?.length!==1||
          channel.recipients[0]?.id!==member)return false;
+      if(await canDeliver()!==true)return false;
       const result=await call("/channels/"+channel.id+"/messages","POST",{
         content:REQUEST_NOTICE,allowed_mentions:{parse:[]}
       });

@@ -9,12 +9,13 @@ export function makeRequestNoticeWorker({store,sendNotice}) {
     if(!job)return "idle";
     if(!uuid.test(job.id)||typeof job.member_id!=="string"||!discordId.test(job.member_id))
       throw Error("Invalid notification claim");
-    if(!await store.canDeliver(job.id,job.member_id)){
+    const canDeliver=()=>store.canDeliver(job.id,job.member_id);
+    if(!await canDeliver()){
       await store.finishNotice(job.id,false);
       return "unavailable";
     }
     let sent=false;
-    try{sent=(await sendNotice(job.member_id))===true;}catch{
+    try{sent=(await sendNotice(job.member_id,canDeliver))===true;}catch{
       // A timeout can happen after Discord accepted the message. Leave a
       // terminal outcome so repeated worker runs cannot send a duplicate.
     }

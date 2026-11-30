@@ -1,5 +1,5 @@
 \set ON_ERROR_STOP on
--- Phase 3 review SQL. The guard prevents use against any hosted database.
+-- Phase 3 review SQL. Use only with the disposable test database.
 begin;
 do $$ begin
   if current_database() <> 'matchmaker_test' then
