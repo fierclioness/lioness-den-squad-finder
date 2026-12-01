@@ -19,7 +19,8 @@ jobs:
       (github.event.head_commit.message == 'Run approved Phase 3 Neon synthetic preflight' ||
        github.event.head_commit.message == 'Run approved Phase 3 Neon cold check' ||
        github.event.head_commit.message == 'Audit approved Phase 3 Neon rollback' ||
-       github.event.head_commit.message == 'Verify approved Phase 3 Neon ingress')
+       github.event.head_commit.message == 'Verify approved Phase 3 Neon ingress' ||
+       github.event.head_commit.message == 'Verify version-specific Phase 3 Neon releases')
     environment: phase3-live
     timeout-minutes: 12
     runs-on: ubuntu-latest
@@ -40,6 +41,7 @@ jobs:
           PHASE3_COLD_ONLY: ${{ github.event.head_commit.message == 'Run approved Phase 3 Neon cold check' }}
           PHASE3_AUDIT_ONLY: ${{ github.event.head_commit.message == 'Audit approved Phase 3 Neon rollback' }}
           PHASE3_INGRESS_ONLY: ${{ github.event.head_commit.message == 'Verify approved Phase 3 Neon ingress' }}
+          PHASE3_IMMUTABLE_ONLY: ${{ github.event.head_commit.message == 'Verify version-specific Phase 3 Neon releases' }}
           PHASE3_BOT_TOKEN: ${{ github.event.head_commit.message == 'Audit approved Phase 3 Neon rollback' && secrets.PHASE3_BOT_TOKEN || '' }}
           PHASE3_TEST_ACCOUNT_IDS: ${{ github.event.head_commit.message == 'Audit approved Phase 3 Neon rollback' && secrets.PHASE3_TEST_ACCOUNT_IDS || '' }}
         run: node matchmaker/tests/neon-hosted-synthetic.mjs

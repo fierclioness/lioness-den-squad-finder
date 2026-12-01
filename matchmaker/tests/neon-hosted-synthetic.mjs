@@ -1,5 +1,4 @@
 // Runs only on the explicitly authorized, private Phase 3 workflow.
-import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { generateKeyPairSync, randomBytes, randomInt, sign } from "node:crypto";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
@@ -23,6 +22,7 @@ const scheduleName = "phase3preflight";
 const coldOnly = process.env.PHASE3_COLD_ONLY === "true";
 const auditOnly = process.env.PHASE3_AUDIT_ONLY === "true";
 const ingressOnly = process.env.PHASE3_INGRESS_ONLY === "true";
+const immutableOnly = process.env.PHASE3_IMMUTABLE_ONLY === "true";
 const syntheticReplayIds = [];
 const source = "matchmaker/requests/neon-hosted-runtime.mjs";
 const revisionHeader = "x-phase3-synthetic-revision";
@@ -271,6 +271,86 @@ async function observeIngressRollout(root, revision, status, previousRevision) {
     " after " + Math.round(performance.now() - start) + " ms.");
 }
 
+async function verifyConsecutiveIngress(root, revision, keys) {
+  const timings = [];
+  for (const actor of [a, b, a]) {
+    const began = performance.now();
+    const response = await postIngress(root, signedPacket(keys, actor, syntheticInteractionId()));
+    const elapsed = Math.round(performance.now() - began);
+    checkIngressRevision(response, revision, 200, "Authorized interaction");
+    const reply = await response.json();
+    if (reply?.data?.flags !== 64 || !/active gaming listing/i.test(reply.data.content ?? ""))
+      fail("Synthetic ingress did not return the private listing response");
+    if (elapsed >= 3000) fail("Synthetic ingress exceeded the three-second deadline at " + elapsed + " ms");
+    timings.push(elapsed);
+
+    const denied = await postIngress(root, signedPacket(keys, "100000000000000003", syntheticInteractionId()));
+    checkIngressRevision(denied, revision, 200, "Signed outsider denial");
+    const blocked = await denied.json();
+    if (blocked?.data?.flags !== 64 || !/authorized testers/i.test(blocked.data.content ?? ""))
+      fail("Hosted outsider response did not match the private allowlist denial");
+
+    const unsigned = await postIngress(root);
+    checkIngressRevision(unsigned, revision, 401, "Unsigned interaction");
+    await unsigned.body?.cancel();
+  }
+  console.log("PASS: nine consecutive requests matched the intended revision, including both authorized testers," +
+    " signed outsider refusals and unsigned refusals. Private reply times: " + timings.join(", ") + " ms.");
+}
+
+function listFunctions() {
+  const result = neon(["functions", "list"]);
+  const functions = result.functions ?? result;
+  if (!Array.isArray(functions) || functions.some(entry => typeof entry?.slug !== "string"))
+    fail("Unexpected Neon Functions list");
+  return functions;
+}
+
+async function retireImmutableIngress(slug, root, keys) {
+  const installed = listFunctions().some(entry => entry.slug === slug);
+  if (!installed && !root) return;
+  const endpoint = root ?? functionUrl(slug);
+  if (installed) neon(["functions", "delete", slug]);
+  await delay(rolloutSettleMs);
+  if (listFunctions().some(entry => entry.slug === slug))
+    fail("Retired synthetic endpoint remained registered");
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const response = await postIngress(endpoint, signedPacket(keys, a, syntheticInteractionId()));
+    if (![404, 410, 503].includes(response.status))
+      fail("Retired synthetic endpoint returned HTTP " + response.status + " to a signed interaction");
+    await response.body?.cancel();
+  }
+  console.log("PASS: the retired release was absent from Neon and refused three signed interactions.");
+}
+
+async function testImmutableIngress(ingressEnv, keys) {
+  for (let release = 1; release <= 2; release++) {
+    const slug = "phase3probe" + randomBytes(4).toString("hex");
+    if (listFunctions().some(entry => entry.slug === slug))
+      fail("Expected an unused version-specific function name");
+    const revision = randomBytes(12).toString("hex");
+    const opensAt = Date.now();
+    const closesAt = Math.min(Number(ingressEnv.PHASE3_CLOSES_AT), opensAt + 4 * 60 * 1000);
+    if (closesAt - opensAt < 3 * 60 * 1000) fail("Insufficient time before the synthetic cutoff");
+
+    let root;
+    try {
+      step = "deploying isolated version-specific release " + release;
+      root = deploy(slug, {...ingressEnv, PHASE3_OPENS_AT: opensAt, PHASE3_CLOSES_AT: closesAt,
+        PHASE3_SYNTHETIC_REVISION: revision});
+      await observeIngressRollout(root, revision, 401);
+      const receipt = neon(["functions", "get", slug]);
+      const { current_deployment: current, active_deployment: active } = receipt.function ?? receipt;
+      if (current?.id == null || active?.id !== current.id || active.status !== "completed")
+        fail("The Neon control plane did not report the completed release as active");
+      console.log("PASS: Neon reported the intended new release as its completed active deployment.");
+      await verifyConsecutiveIngress(root, revision, keys);
+    } finally {
+      await retireImmutableIngress(slug, root, keys);
+    }
+  }
+}
+
 async function deployClosedIngress(revision) {
   const directory = await mkdtemp(join(tmpdir(), "phase3-neon-closed-"));
   const entry = join(directory, "index.mjs");
@@ -287,6 +367,8 @@ async function auditClosedEnvironment() {
   if (!Array.isArray(triggers) || triggers.length !== 1 || triggers[0].name !== scheduleName ||
       triggers[0].enabled !== false)
     fail("The native schedule did not read back as disabled");
+  if (listFunctions().some(entry => /^phase3probe[0-9a-f]{8}$/.test(entry.slug)))
+    fail("Temporary version-specific functions remain registered");
   const ingressUrl = functionUrl(ingress);
   const workerUrl = functionUrl(worker);
   const rejected = await fetch(invokeUrl(ingressUrl, "/interactions"), {method:"POST",
@@ -384,7 +466,7 @@ try {
   if (auditOnly) {
     await auditClosedEnvironment();
   } else {
-    const runtimeRoles = coldOnly || ingressOnly ? ["phase3_ingress"] : Object.keys(roles);
+    const runtimeRoles = coldOnly || ingressOnly || immutableOnly ? ["phase3_ingress"] : Object.keys(roles);
     const passwords = Object.fromEntries(runtimeRoles.map(role => [role, randomBytes(32).toString("hex")]));
     step = "guarded migration and least-privilege runtime roles";
     await installRuntimeRoles(passwords);
@@ -421,86 +503,71 @@ try {
       fail("The established sandbox baseline did not return a tagged shutdown response");
     console.log("PASS: confirmed the existing closed ingress revision before deployment.");
 
-    const closedRevision = randomBytes(12).toString("hex");
-    let closedRoot;
-    rollbackIngress = async () => {
-      closedRoot ??= await deployClosedIngress(closedRevision);
-      await observeIngressRollout(closedRoot, closedRevision, 503, revision);
-      const response = await postIngress(closedRoot, signedPacket(keys, a, syntheticInteractionId()));
-      checkIngressRevision(response, closedRevision, 503, "Previously valid signed interaction after rollback");
-      ingressClosed = true;
-      console.log("PASS: rollback rejected a previously valid signature on the intended closed revision.");
-    };
-    try {
-      step = "stabilizing the synthetic HTTPS deployment";
-      const root = deploy(ingress, ingressEnv);
-      console.log("PASS: signed synthetic Function deployment receipt matched the isolated branch.");
-      await observeIngressRollout(root, revision, 401, baselineRevision);
-      if (coldOnly) {
-        step = "verifying that the isolated Neon compute is suspended before the first request";
-        const listed = neon(["triggers", "list"]);
-        if ((listed.triggers ?? listed).some(trigger => trigger.enabled !== false))
-          fail("A scheduled job could wake the compute during the cold test");
-        await control.end();
-        control = null;
-        await read("/endpoints/" + endpointId + "/suspend", "POST");
-        let idle = false;
-        for (let attempt = 0; attempt < 15; attempt++) {
-          const result = await read("/endpoints/" + endpointId);
-          if (result.endpoint?.current_state === "idle") { idle = true; break; }
-          await delay(1800);
+    if (immutableOnly) {
+      await testImmutableIngress(ingressEnv, keys);
+      step = "checking the unchanged baseline after both releases were retired";
+      const response = await postIngress(functionUrl(ingress), signedPacket(keys, a, syntheticInteractionId()));
+      checkIngressRevision(response, baselineRevision, 503, "Established closed baseline");
+      console.log("PASS: the original sandbox endpoint stayed on its closed revision.");
+    } else {
+      const closedRevision = randomBytes(12).toString("hex");
+      let closedRoot;
+      rollbackIngress = async () => {
+        closedRoot ??= await deployClosedIngress(closedRevision);
+        await observeIngressRollout(closedRoot, closedRevision, 503, revision);
+        const response = await postIngress(closedRoot, signedPacket(keys, a, syntheticInteractionId()));
+        checkIngressRevision(response, closedRevision, 503, "Previously valid signed interaction after rollback");
+        ingressClosed = true;
+        console.log("PASS: rollback rejected a previously valid signature on the intended closed revision.");
+      };
+      try {
+        step = "stabilizing the synthetic HTTPS deployment";
+        const root = deploy(ingress, ingressEnv);
+        console.log("PASS: signed synthetic Function deployment receipt matched the isolated branch.");
+        await observeIngressRollout(root, revision, 401, baselineRevision);
+        if (coldOnly) {
+          step = "verifying that the isolated Neon compute is suspended before the first request";
+          const listed = neon(["triggers", "list"]);
+          if ((listed.triggers ?? listed).some(trigger => trigger.enabled !== false))
+            fail("A scheduled job could wake the compute during the cold test");
+          await control.end();
+          control = null;
+          await read("/endpoints/" + endpointId + "/suspend", "POST");
+          let idle = false;
+          for (let attempt = 0; attempt < 15; attempt++) {
+            const result = await read("/endpoints/" + endpointId);
+            if (result.endpoint?.current_state === "idle") { idle = true; break; }
+            await delay(1800);
+          }
+          if (!idle) fail("Did not observe the exact compute reach idle");
+          console.log("PASS: the Phase 3 database was suspended before the first signed request to the new revision.");
         }
-        if (!idle) fail("Did not observe the exact compute reach idle");
-        console.log("PASS: the Phase 3 database was suspended before the first signed request to the new revision.");
-      }
-      step = "consecutive hosted signature, private reply, and authorization checks";
-      const timings = [];
-      for (const actor of [a, b, a]) {
-        const began = performance.now();
-        const response = await postIngress(root, signedPacket(keys, actor, syntheticInteractionId()));
-        const elapsed = Math.round(performance.now() - began);
-        checkIngressRevision(response, revision, 200, "Authorized interaction");
-        const reply = await response.json();
-        if (reply?.data?.flags !== 64 || !/active gaming listing/i.test(reply.data.content ?? ""))
-          fail("Synthetic ingress did not return the private listing response");
-        if (elapsed >= 3000) fail("Synthetic ingress exceeded the three-second deadline at " + elapsed + " ms");
-        timings.push(elapsed);
-
-        const denied = await postIngress(root, signedPacket(keys, "100000000000000003", syntheticInteractionId()));
-        checkIngressRevision(denied, revision, 200, "Signed outsider denial");
-        const blocked = await denied.json();
-        if (blocked?.data?.flags !== 64 || !/authorized testers/i.test(blocked.data.content ?? ""))
-          fail("Hosted outsider response did not match the private allowlist denial");
-
-        const unsigned = await postIngress(root);
-        checkIngressRevision(unsigned, revision, 401, "Unsigned interaction");
-        await unsigned.body?.cancel();
-      }
-      console.log("PASS: nine consecutive requests matched the intended revision, including both authorized testers," +
-        " signed outsider refusals and unsigned refusals. Private reply times: " + timings.join(", ") + " ms.");
-      if (coldOnly) console.log("PASS: the confirmed cold-database signed response met the three-second deadline.");
-      if (coldOnly || ingressOnly) {
-        step = "focused ingress rollback and revision verification";
-        const close = rollbackIngress;
-        rollbackIngress = null;
-        await close();
-      }
-    } catch (error) {
-      failed = true;
-      console.error("Phase 3 problem during " + step + ".");
-      if (error instanceof PreflightFailure) console.error(error.message + ".");
-      if (rollbackIngress) {
-        const close = rollbackIngress;
-        rollbackIngress = null;
-        try { await close(); }
-        catch (shutdownError) {
-          failed = true;
-          console.error(shutdownError instanceof PreflightFailure ? shutdownError.message : "Ingress shutdown verification failed.");
+        step = "consecutive hosted signature, private reply, and authorization checks";
+        await verifyConsecutiveIngress(root, revision, keys);
+        if (coldOnly) console.log("PASS: the confirmed cold-database signed response met the three-second deadline.");
+        if (coldOnly || ingressOnly) {
+          step = "focused ingress rollback and revision verification";
+          const close = rollbackIngress;
+          rollbackIngress = null;
+          await close();
+        }
+      } catch (error) {
+        failed = true;
+        console.error("Phase 3 problem during " + step + ".");
+        if (error instanceof PreflightFailure) console.error(error.message + ".");
+        if (rollbackIngress) {
+          const close = rollbackIngress;
+          rollbackIngress = null;
+          try { await close(); }
+          catch (shutdownError) {
+            failed = true;
+            console.error(shutdownError instanceof PreflightFailure ? shutdownError.message : "Ingress shutdown verification failed.");
+          }
         }
       }
     }
-  
-    if (!coldOnly && !ingressOnly) {
+
+    if (!coldOnly && !ingressOnly && !immutableOnly) {
       step = "native scheduled cleanup and safe rollback";
       const workerEnv = {...dbEnv("phase3_maintenance"), PHASE3_FUNCTION: "maintenance",
         PHASE3_SIMULATE_DEPARTURE: "false"};
@@ -589,7 +656,7 @@ try {
     }
   }
   if (control) {
-    if (ingressOnly || failed) {
+    if (ingressOnly || immutableOnly || failed) {
       try {
         await control.query("delete from matchmaker_internal.discord_interaction_replays where interaction_id=any($1::text[])", [syntheticReplayIds]);
         const left = await control.query("select 1 from matchmaker_internal.discord_interaction_replays");
