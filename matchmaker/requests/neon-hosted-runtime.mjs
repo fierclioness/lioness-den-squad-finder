@@ -66,16 +66,17 @@ if (phase === "maintenance") {
 }
 
 export default async function handler(request) {
-  try {
-    const path = new URL(request.url).pathname;
-    if (path === "/interactions" && ingress) {
-      const response = await ingress(request);
-      response.headers.set("x-phase3-synthetic-revision", revision ?? "");
-      return response;
+  const path = new URL(request.url).pathname;
+  if (path === "/interactions" && ingress) {
+    let response;
+    try { response = await ingress(request); }
+    catch {
+      console.log("phase3 synthetic interaction handler error");
+      response = new Response(null, {status: 503});
     }
-    if (path === "/schedule" && maintenance) return await maintenance(request);
-    return new Response(null, {status: 404});
-  } catch {
-    return new Response(null, {status: 503});
+    response.headers.set("x-phase3-synthetic-revision", revision ?? "");
+    return response;
   }
+  if (path === "/schedule" && maintenance) return maintenance(request);
+  return new Response(null, {status: 404});
 }
