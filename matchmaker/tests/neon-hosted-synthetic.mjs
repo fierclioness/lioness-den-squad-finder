@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import {assertSandboxApplication, verifySandboxGuild} from "../requests/sandbox.mjs";
+import {neonSyntheticAccountIds, neonSyntheticGuildId} from "../requests/neon-preflight.mjs";
 
 const { Client } = pg;
 const projectId = "broad-frost-01018980";
@@ -27,9 +28,8 @@ const syntheticReplayIds = [];
 const source = "matchmaker/requests/neon-hosted-runtime.mjs";
 const revisionHeader = "x-phase3-synthetic-revision";
 const rolloutSettleMs = 65000;
-const a = "100000000000000001";
-const b = "100000000000000002";
-const guild = "100000000000000800";
+const [a,b] = neonSyntheticAccountIds;
+const guild = neonSyntheticGuildId;
 let step = "workflow isolation";
 let triggerId;
 let credential;
@@ -382,6 +382,13 @@ async function auditClosedEnvironment() {
     redirect:"error", signal:AbortSignal.timeout(4500)});
   if (workerReply.status !== 401) fail("Unsigned scheduled route returned HTTP " + workerReply.status);
   console.log("PASS: synthetic ingress is closed, unsigned maintenance is denied and the test trigger is disabled.");
+
+  step = "checking logical database size against the cleanup reserve";
+  const {rows: [size]} = await control.query("select pg_database_size(current_database()) as bytes");
+  const bytes = Number(size?.bytes);
+  if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > 750_000_000)
+    fail("Logical database size did not leave the expected storage margin");
+  console.log("PASS: logical Postgres database size is " + bytes + " bytes, below the 750 MB intake ceiling.");
 
   step = "checking that hosted synthetic records were cleaned up";
   const {rows: [counts]} = await control.query(`select

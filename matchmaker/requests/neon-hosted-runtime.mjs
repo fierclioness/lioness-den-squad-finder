@@ -1,12 +1,12 @@
 // Neon entry point for the synthetic preflight only. All account IDs below are synthetic.
 import pg from "pg";
-import { makeNeonPreflightIngress, makeNeonScheduledHandler } from "./neon-preflight.mjs";
+import { makeNeonPreflightIngress, makeNeonScheduledHandler, neonSyntheticAccountIds, neonSyntheticGuildId } from "./neon-preflight.mjs";
 import { makeRequestStore } from "./store.mjs";
 import { makeRequestMaintenance, makeRequestMembership } from "./maintenance.mjs";
 
 const { Pool } = pg;
-const guildId = "100000000000000800";
-const accountIds = ["100000000000000001", "100000000000000002"];
+const guildId = neonSyntheticGuildId;
+const accountIds = neonSyntheticAccountIds;
 const phase = process.env.PHASE3_FUNCTION;
 const role = phase === "ingress" ? "phase3_ingress" : "phase3_maintenance";
 const revision = process.env.PHASE3_SYNTHETIC_REVISION;

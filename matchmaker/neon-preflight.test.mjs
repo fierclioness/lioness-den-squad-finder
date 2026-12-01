@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import test from "node:test";
-import { makeNeonPreflightIngress, makeNeonScheduledHandler } from "./requests/neon-preflight.mjs";
+import {
+  makeNeonPreflightIngress, makeNeonScheduledHandler, neonSyntheticAccountIds, neonSyntheticGuildId
+} from "./requests/neon-preflight.mjs";
 
 const key = generateKeyPairSync("ed25519");
 const publicKeyHex = key.publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
-const accountIds = ["100000000000000001", "100000000000000002"];
-const guildId = "100000000000000003";
+const accountIds = neonSyntheticAccountIds;
+const guildId = neonSyntheticGuildId;
 const hour = 60 * 60 * 1000;
 const allocatedAt = Date.UTC(2026, 10, 30);
 const opensAt = allocatedAt + 24 * hour;
@@ -49,6 +51,71 @@ test("Neon intake closes before the automatic deletion reserve can be spent", as
   assert.equal((await handler(interaction({now}))).status, 503);
   assert.equal((await handler(interaction({now, type: 1}))).status, 503);
   assert.equal(queries, previous);
+});
+
+test("Neon pilot intake closes for stale, unavailable, or insufficient metering while cleanup still runs", async () => {
+  let queries = 0;
+  let cleanupRuns = 0;
+  const now = opensAt + 2 * hour;
+  const pilotGuild = "100000000000000003";
+  const meter = {
+    databaseCuHours: 1, databaseStorageBytes: 1000, publicTransferBytes: 1000,
+    functionInvocations: 1, functionActiveHours: 0.1, functionWaitingHours: 0.5
+  };
+  const available = {
+    observedAt: now - hour, periodEndsAt: now + hour,
+    used: meter, remainingIntake: meter, remainingCleanup: meter
+  };
+  let snapshot = null;
+  const handler = makeNeonPreflightIngress({
+    publicKeyHex, guildId: pilotGuild, accountIds, allocatedAt, opensAt, closesAt, enabled: true,
+    clock: () => now, readQuotaSnapshot: () => snapshot,
+    async query(sql) {
+      queries++;
+      return {rows: sql.includes("claim_interaction") ? [{accepted:true}] : []};
+    }
+  });
+  const reply = () => handler(interaction({now, guild:pilotGuild}));
+  assert.equal((await reply()).status, 503);
+  for (const unusable of [
+    {...available, observedAt: now - 2 * hour},
+    {...available, observedAt: now + 1},
+    {...available, periodEndsAt: now},
+    {...available, used: {...meter, functionActiveHours: undefined}},
+    {...available, used: {...meter, functionWaitingHours: -1}},
+    {...available, remainingCleanup: {...meter, functionWaitingHours: 400}}
+  ]) {
+    snapshot = unusable;
+    assert.equal((await reply()).status, 503);
+  }
+  for (const [metric, exhausted] of Object.entries({
+    databaseCuHours: 71, databaseStorageBytes: 750_000_000, publicTransferBytes: 4_000_000_000,
+    functionInvocations: 900_000, functionActiveHours: 8, functionWaitingHours: 320
+  })) {
+    snapshot = {...available, used: {...meter, [metric]: exhausted}};
+    assert.equal((await reply()).status, 503, metric);
+  }
+  assert.equal(queries, 0);
+  const maintenance = makeNeonScheduledHandler({
+    triggerId: "trigger-synthetic",
+    async runCycle() { cleanupRuns++; }
+  });
+  const scheduled = new Request("https://example.invalid/schedule", {
+    method:"POST",
+    headers:{"x-neon-trigger-invocation-id":"synthetic-cycle"},
+    body: JSON.stringify({
+      version:1, invocation_id:"synthetic-cycle", trigger:{id:"trigger-synthetic",type:"schedule"},
+      data:{scheduled_at:new Date(now).toISOString()}
+    })
+  });
+  assert.equal((await maintenance(scheduled)).status, 204);
+  assert.equal(cleanupRuns, 1);
+
+  snapshot = available;
+  const admitted = await reply();
+  assert.equal(admitted.status, 200);
+  assert.equal((await admitted.json()).data.flags, 64);
+  assert.ok(queries > 0);
 });
 
 test("Neon scheduled route accepts only the configured schedule and keeps failures redacted", async () => {
