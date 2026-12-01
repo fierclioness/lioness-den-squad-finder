@@ -83,7 +83,8 @@ jobs:
           node --input-type=module <<'AUDIT_FUNCTION_LOGS'
           import { spawnSync } from "node:child_process";
           const result = spawnSync("neon", [
-            "logs", "query", "--source", "function", "--since", "24h", "--limit", "500",
+            "logs", "query", "--source", "function", "--scope-name", "neon.function.request",
+            "--start-time", "2026-12-01T02:29:45Z", "--end-time", "2026-12-01T02:39:00Z", "--limit", "500",
             "--project-id", "broad-frost-01018980", "--branch", "br-restless-waterfall-bc771w6d", "--output", "json"
           ], {encoding:"utf8", timeout:30000, maxBuffer:4 * 1024 * 1024});
           if (result.status !== 0 || result.error) {
@@ -102,12 +103,19 @@ jobs:
           let finishes = 0;
           const timingNames = new Set();
           for (const row of rows) {
-            if (row?.body === "invoke begin") starts++;
-            if (row?.body === "invoke end") finishes++;
-            for (const columns of [row, row?.attributes, row?.labels]) {
-              for (const field of Object.keys(columns ?? {})) {
-                if (/^(duration(_ms|_us|_ns)?|cpu_time(_ms|_us|_ns)?|active_capacity_hours|waiting_capacity_hours)$/.test(field))
-                  timingNames.add(field);
+            const record = row?.logRecord ?? row?.record ?? row?.log ?? row;
+            const body = record?.body ?? record?.message ?? record?.line;
+            const message = typeof body === "string" ? body : body?.stringValue ?? body?.string_value;
+            if (message === "invoke begin") starts++;
+            if (message === "invoke end") finishes++;
+            for (const columns of [row, record, record?.attributes, record?.labels]) {
+              const keys = Array.isArray(columns)
+                ? columns.map(item => item?.key).filter(key => typeof key === "string")
+                : Object.keys(columns ?? {});
+              for (const field of keys) {
+                const normalized = field.toLowerCase().replace(/[.-]/g, "_");
+                if (/^(duration(_ms|_us|_ns)?|cpu_time(_ms|_us|_ns)?|active_capacity_hours|waiting_capacity_hours)$/.test(normalized))
+                  timingNames.add(normalized);
               }
             }
           }
