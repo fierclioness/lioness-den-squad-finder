@@ -47,7 +47,7 @@ async function read(path, method = "GET") {
   return response.json();
 }
 
-function neon(args, { raw = false } = {}) {
+function neon(args, { raw = false, ignoreOutput = false } = {}) {
   const result = spawnSync("neon", [...args, "--project-id", projectId, "--branch", branchId,
     ...(raw ? [] : ["--output", "json"])], {encoding: "utf8", timeout: 50000, maxBuffer: 1024 * 1024});
   const operation = args[0] === "connection-string" ? args[0] : args.slice(0, 2).join(" ");
@@ -68,6 +68,7 @@ function neon(args, { raw = false } = {}) {
                 : "unclassified CLI error";
     fail("Pinned Neon CLI " + operation + " failed (" + reason + ")");
   }
+  if (ignoreOutput) return;
   if (raw) return result.stdout.trim();
   try { return JSON.parse(result.stdout); }
   catch { fail("Neon returned non-JSON output during " + operation); }
@@ -310,14 +311,15 @@ async function retireImmutableIngress(slug, root, keys) {
   const installed = listFunctions().some(entry => entry.slug === slug);
   if (!installed && !root) return;
   const endpoint = root ?? functionUrl(slug);
-  if (installed) neon(["functions", "delete", slug]);
+  if (installed) neon(["functions", "delete", slug], {ignoreOutput:true});
   await delay(rolloutSettleMs);
   if (listFunctions().some(entry => entry.slug === slug))
     fail("Retired synthetic endpoint remained registered");
   for (let attempt = 0; attempt < 3; attempt++) {
     const response = await postIngress(endpoint, signedPacket(keys, a, syntheticInteractionId()));
-    if (![404, 410, 503].includes(response.status))
-      fail("Retired synthetic endpoint returned HTTP " + response.status + " to a signed interaction");
+    if (![404, 410, 503].includes(response.status) || response.headers.has(revisionHeader))
+      fail("Retired synthetic endpoint returned HTTP " + response.status +
+        (response.headers.has(revisionHeader) ? " from a tagged release" : "") + " to a signed interaction");
     await response.body?.cancel();
   }
   console.log("PASS: the retired release was absent from Neon and refused three signed interactions.");
@@ -348,6 +350,7 @@ async function testImmutableIngress(ingressEnv, keys) {
     } finally {
       await retireImmutableIngress(slug, root, keys);
     }
+    console.log("PASS: completed isolated release " + release + " of 2 and verified its retirement.");
   }
 }
 
@@ -466,7 +469,7 @@ try {
   if (auditOnly) {
     await auditClosedEnvironment();
   } else {
-    const runtimeRoles = coldOnly || ingressOnly || immutableOnly ? ["phase3_ingress"] : Object.keys(roles);
+    const runtimeRoles = coldOnly || ingressOnly ? ["phase3_ingress"] : Object.keys(roles);
     const passwords = Object.fromEntries(runtimeRoles.map(role => [role, randomBytes(32).toString("hex")]));
     step = "guarded migration and least-privilege runtime roles";
     await installRuntimeRoles(passwords);
@@ -508,6 +511,7 @@ try {
       step = "checking the unchanged baseline after both releases were retired";
       const response = await postIngress(functionUrl(ingress), signedPacket(keys, a, syntheticInteractionId()));
       checkIngressRevision(response, baselineRevision, 503, "Established closed baseline");
+      ingressClosed = true;
       console.log("PASS: the original sandbox endpoint stayed on its closed revision.");
     } else {
       const closedRevision = randomBytes(12).toString("hex");
@@ -567,7 +571,7 @@ try {
       }
     }
 
-    if (!coldOnly && !ingressOnly && !immutableOnly) {
+    if (!coldOnly && !ingressOnly) {
       step = "native scheduled cleanup and safe rollback";
       const workerEnv = {...dbEnv("phase3_maintenance"), PHASE3_FUNCTION: "maintenance",
         PHASE3_SIMULATE_DEPARTURE: "false"};
@@ -661,7 +665,7 @@ try {
         await control.query("delete from matchmaker_internal.discord_interaction_replays where interaction_id=any($1::text[])", [syntheticReplayIds]);
         const left = await control.query("select 1 from matchmaker_internal.discord_interaction_replays");
         if (left.rowCount !== 0) fail("Other replay rows are still present");
-        console.log("PASS: the focused test left no synthetic replay rows.");
+        console.log("PASS: the test left no synthetic replay rows.");
       } catch { failed = true; console.error("Focused synthetic replay disposal was not confirmed."); }
     }
     await control.end().catch(() => {});
