@@ -222,7 +222,10 @@ async function waitForCycle(prior, minimumRemoved = 0) {
 }
 
 async function waitForIngressRevision(root, revision, expectedStatus) {
-  for (let attempt = 0; attempt < 16; attempt++) {
+  const began = performance.now();
+  const deadline = began + 90000;
+  let lastStatus = "no response";
+  for (let attempt = 0; ingressOnly ? performance.now() < deadline : attempt < 16; attempt++) {
     let response;
     try {
       response = await fetch(invokeUrl(root, "/interactions"), {
@@ -232,13 +235,27 @@ async function waitForIngressRevision(root, revision, expectedStatus) {
       await delay(1500);
       continue;
     }
-    const actualRevision = response.headers.get("x-phase3-synthetic-revision");
-    if (actualRevision === revision && response.status === expectedStatus) return;
-    if (actualRevision === revision && ![502, 503, 504].includes(response.status))
+    const isExpectedRevision = response.headers.get("x-phase3-synthetic-revision") === revision;
+    lastStatus = "HTTP " + response.status + (isExpectedRevision ? " from the target revision" : " from an unconfirmed revision");
+    if (isExpectedRevision && response.status === expectedStatus) {
+      console.log("PASS: target ingress revision returned HTTP " + expectedStatus +
+        " after " + Math.round(performance.now() - began) + " ms.");
+      return;
+    }
+    if (isExpectedRevision && ![502, 503, 504].includes(response.status))
       fail("The active ingress revision returned unexpected HTTP " + response.status);
     await delay(1500);
   }
-  fail("The expected ingress revision did not return HTTP " + expectedStatus + " within the bounded check");
+  fail("The target ingress revision did not return HTTP " + expectedStatus + " within the bounded check; last result: " + lastStatus);
+}
+
+async function deployClosedIngress(revision) {
+  const directory = await mkdtemp(join(tmpdir(), "phase3-neon-closed-"));
+  const entry = join(directory, "index.mjs");
+  const header = JSON.stringify(revision);
+  await writeFile(entry, 'export default () => new Response(null, { status: 503, headers: { "x-phase3-synthetic-revision": ' + header + ' } });\n');
+  neon(["functions", "deploy", ingress, "--src", entry, "--no-bundle", "--wait"]);
+  return functionUrl(ingress);
 }
 
 async function auditClosedEnvironment() {
@@ -384,13 +401,28 @@ try {
     const ingressEnv = {...dbEnv("phase3_ingress"), PHASE3_FUNCTION: "ingress", PHASE3_TEST_PUBLIC_KEY: publicKey,
       PHASE3_SYNTHETIC_REVISION: revision,
       PHASE3_ALLOCATED_AT: allocated, PHASE3_OPENS_AT: start, PHASE3_INGRESS_ENABLED: "true"};
+    if (ingressOnly) {
+      step = "verifying a closed sandbox baseline before enabling synthetic ingress";
+      const baselineRevision = randomBytes(12).toString("hex");
+      try {
+        const baseline = await deployClosedIngress(baselineRevision);
+        await waitForIngressRevision(baseline, baselineRevision, 503);
+      } catch (error) {
+        fail("Closed baseline could not be verified. " + (error instanceof PreflightFailure ? error.message : "Deployment failed"));
+      }
+    }
+
     const closedRevision = randomBytes(12).toString("hex");
+    let closedRoot;
     rollbackIngress = async () => {
-      const closed = deploy(ingress, {...ingressEnv, PHASE3_INGRESS_ENABLED: "false",
-        PHASE3_SYNTHETIC_REVISION: closedRevision});
+      const closed = ingressOnly
+        ? (closedRoot ??= await deployClosedIngress(closedRevision))
+        : deploy(ingress, {...ingressEnv, PHASE3_INGRESS_ENABLED: "false",
+          PHASE3_SYNTHETIC_REVISION: closedRevision});
       await waitForIngressRevision(closed, closedRevision, 503);
     };
     try {
+      step = "synthetic HTTPS deployment, timing and private access";
       const root = deploy(ingress, ingressEnv);
       console.log("PASS: signed synthetic Function deployment receipt matched the isolated branch.");
       if (coldOnly) {
