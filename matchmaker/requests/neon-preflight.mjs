@@ -23,8 +23,8 @@ export const neonSyntheticGuildId = "100000000000000800";
 export const neonSyntheticAccountIds = Object.freeze(["100000000000000001", "100000000000000002"]);
 
 function quotaAllowsIntake(snapshot, now) {
-  const { observedAt, periodEndsAt, used, remainingIntake, remainingCleanup } = snapshot ?? {};
-  if (!time(observedAt) || !time(periodEndsAt) || !time(now) || now < observedAt ||
+  const { source, observedAt, periodEndsAt, used, remainingIntake, remainingCleanup } = snapshot ?? {};
+  if (source !== "provider-meter" || !time(observedAt) || !time(periodEndsAt) || !time(now) || now < observedAt ||
       now - observedAt >= maximumMeterAgeMs || now >= periodEndsAt) return false;
   return Object.entries(freeMeterLimits).every(([meter, [limit, reserve]]) => {
     const observed = used?.[meter];

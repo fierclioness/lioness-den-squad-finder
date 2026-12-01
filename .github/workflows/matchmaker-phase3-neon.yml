@@ -12,7 +12,8 @@ jobs:
     if: >-
       github.repository == 'fierclioness/lioness-den-squad-finder' &&
       github.ref == 'refs/heads/feature/request-to-squad-up-phase-3' &&
-      github.event.head_commit.message == 'Check approved Phase 3 Neon project'
+      (github.event.head_commit.message == 'Check approved Phase 3 Neon project' ||
+       github.event.head_commit.message == 'Audit Phase 3 quota observation')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: phase3-live
@@ -74,3 +75,43 @@ jobs:
             exit 1
           fi
           echo "PASS: native Functions and scheduled triggers are accessible with the Phase 3 credential."
+      - name: Inspect diagnostics from the existing synthetic Functions
+        if: github.event.head_commit.message == 'Audit Phase 3 quota observation'
+        env:
+          NEON_API_KEY: ${{ secrets.PHASE3_NEON_API_KEY }}
+        run: |
+          node --input-type=module <<'AUDIT_FUNCTION_LOGS'
+          import { spawnSync } from "node:child_process";
+          const result = spawnSync("neon", [
+            "logs", "query", "--source", "function", "--since", "24h", "--limit", "500",
+            "--project-id", "broad-frost-01018980", "--branch", "br-restless-waterfall-bc771w6d", "--output", "json"
+          ], {encoding:"utf8", timeout:30000, maxBuffer:4 * 1024 * 1024});
+          if (result.status !== 0 || result.error) {
+            console.log("DIAGNOSTIC: scoped Functions log query unavailable.");
+            process.exit(0);
+          }
+          let data;
+          try { data = JSON.parse(result.stdout); }
+          catch { console.log("DIAGNOSTIC: Functions log response was not structured JSON."); process.exit(0); }
+          const rows = Array.isArray(data) ? data : data.entries ?? data.records ?? data.logs ?? data.items;
+          if (!Array.isArray(rows)) {
+            console.log("DIAGNOSTIC: Functions log response did not match the expected record format.");
+            process.exit(0);
+          }
+          let starts = 0;
+          let finishes = 0;
+          const timingNames = new Set();
+          for (const row of rows) {
+            if (row?.body === "invoke begin") starts++;
+            if (row?.body === "invoke end") finishes++;
+            for (const columns of [row, row?.attributes, row?.labels]) {
+              for (const field of Object.keys(columns ?? {})) {
+                if (/^(duration(_ms|_us|_ns)?|cpu_time(_ms|_us|_ns)?|active_capacity_hours|waiting_capacity_hours)$/.test(field))
+                  timingNames.add(field);
+              }
+            }
+          }
+          console.log("DIAGNOSTIC: returned " + rows.length + " log records, " + starts + " begin markers, " + finishes + " end markers.");
+          console.log("DIAGNOSTIC: recognized duration/capacity field names: " + ([...timingNames].sort().join(", ") || "none in sample") + ".");
+          console.log("DIAGNOSTIC: log samples are not provider consumption counters.");
+          AUDIT_FUNCTION_LOGS

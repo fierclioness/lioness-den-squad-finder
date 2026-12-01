@@ -2,6 +2,7 @@
 import pg from "pg";
 import { makeNeonPreflightIngress, makeNeonScheduledHandler, neonSyntheticAccountIds, neonSyntheticGuildId } from "./neon-preflight.mjs";
 import { makeRequestStore } from "./store.mjs";
+import { makeNeonUsageObserver } from "./neon-observed-usage.mjs";
 import { makeRequestMaintenance, makeRequestMembership } from "./maintenance.mjs";
 
 const { Pool } = pg;
@@ -22,8 +23,9 @@ if (!["ingress", "maintenance"].includes(phase) || !Number.isSafeInteger(closesA
 const pool = new Pool({connectionString: url.toString(), max: 1, allowExitOnIdle: true,
   idleTimeoutMillis: 1000, connectionTimeoutMillis: 1800, statement_timeout: 1200});
 pool.on("error", () => console.log("phase3 synthetic idle connection reset"));
+const usage = makeNeonUsageObserver(event => console.log("phase3 observed usage " + JSON.stringify(event)));
 async function query(sql, params) {
-  try { return await pool.query(sql, params); }
+  try { return await usage.query(() => pool.query(sql, params)); }
   catch (error) {
     const status = /^[0-9A-Z]{5}$/.test(error.code ?? "") ? error.code : "unavailable";
     console.log("phase3 synthetic database status " + status);
@@ -65,9 +67,15 @@ if (phase === "maintenance") {
   });
 }
 
-export default async function handler(request) {
+export default function handler(request) {
   const path = new URL(request.url).pathname;
-  if (path === "/interactions" && ingress) {
+  const route = path === "/interactions" && ingress ? "ingress" :
+    path === "/schedule" && maintenance ? "maintenance" : "unmatched";
+  return usage.invoke(route, () => dispatch(request, route));
+}
+
+async function dispatch(request, route) {
+  if (route === "ingress") {
     let response;
     try { response = await ingress(request); }
     catch {
@@ -77,6 +85,6 @@ export default async function handler(request) {
     response.headers.set("x-phase3-synthetic-revision", revision ?? "");
     return response;
   }
-  if (path === "/schedule" && maintenance) return maintenance(request);
+  if (route === "maintenance") return maintenance(request);
   return new Response(null, {status: 404});
 }

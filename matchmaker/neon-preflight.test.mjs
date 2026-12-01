@@ -63,7 +63,7 @@ test("Neon pilot intake closes for stale, unavailable, or insufficient metering 
     functionInvocations: 1, functionActiveHours: 0.1, functionWaitingHours: 0.5
   };
   const available = {
-    observedAt: now - hour, periodEndsAt: now + hour,
+    source: "provider-meter", observedAt: now - hour, periodEndsAt: now + hour,
     used: meter, remainingIntake: meter, remainingCleanup: meter
   };
   let snapshot = null;
@@ -78,6 +78,8 @@ test("Neon pilot intake closes for stale, unavailable, or insufficient metering 
   const reply = () => handler(interaction({now, guild:pilotGuild}));
   assert.equal((await reply()).status, 503);
   for (const unusable of [
+    {...available, source: "application-observed"},
+    {...available, source: undefined},
     {...available, observedAt: now - 2 * hour},
     {...available, observedAt: now + 1},
     {...available, periodEndsAt: now},
