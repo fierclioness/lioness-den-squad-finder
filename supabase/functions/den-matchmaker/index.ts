@@ -25,6 +25,7 @@ if(!configured){
   query:(sql:string,params:unknown[])=>pool.query(sql,params),
   enabled,
   publishingEnabled:false,
+  prideMemberAccess:Deno.env.get("DEN_MATCHMAKER_PRIDE_ACCESS")==="true",
   allowedTesterIds
  });
  // A static GET health must remain available in BOTH disabled and tester-enabled modes.

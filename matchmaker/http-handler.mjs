@@ -5,6 +5,7 @@
 import {makeDiscordVerifier} from "./discord-webcrypto-verifier.mjs";
 
 const GUILD="1546529497925296199";
+const PRIDE_MEMBER_ROLE="1546659857875079290";
 const SNOWFLAKE=/^\d{15,22}$/;
 const MAX_BODY=1024*1024;
 const DEFAULT_BODY_READ_TIMEOUT_MS=1500; // leave headroom for Discord signature + DB work
@@ -48,7 +49,8 @@ async function readLimitedBody(request,timeoutMs){
 const JSON_HEADERS={"content-type":"application/json; charset=utf-8","cache-control":"no-store"};
 const json=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:JSON_HEADERS});
 const ephemeral=content=>({type:4,data:{flags:64,content,allowed_mentions:{parse:[]}}});
-export function makeMatchmakerHttpHandler({publicKeyHex,claimReplay,dispatch,enabled=false,allowedTesterIds=null,clock=()=>Date.now(),bodyReadTimeoutMs=DEFAULT_BODY_READ_TIMEOUT_MS}){
+export function makeMatchmakerHttpHandler({publicKeyHex,claimReplay,dispatch,enabled=false,allowedTesterIds=null,prideMemberAccess=false,clock=()=>Date.now(),bodyReadTimeoutMs=DEFAULT_BODY_READ_TIMEOUT_MS}){
+ if(typeof prideMemberAccess!=="boolean")throw Error("Invalid Pride Member access gate");
  if(typeof enabled!=="boolean")throw Error("Invalid command feature gate");
  if(!Number.isInteger(bodyReadTimeoutMs)||bodyReadTimeoutMs<25||bodyReadTimeoutMs>2000)
   throw Error("Invalid Discord body read timeout");
@@ -86,7 +88,11 @@ export function makeMatchmakerHttpHandler({publicKeyHex,claimReplay,dispatch,ena
   if(interaction.guild_id!==GUILD || typeof memberId!=="string" ||
      !SNOWFLAKE.test(memberId))
    return json(ephemeral("The Den Matchmaker is for Lioness Den members only."));
-  if(testerIds!==null && !testerIds.has(memberId))
+  if(prideMemberAccess){
+   const roles=interaction.member.roles;
+   if(!Array.isArray(roles) || !roles.includes(PRIDE_MEMBER_ROLE) || interaction.member.user.bot===true || interaction.member.pending===true)
+    return json(ephemeral("Den Matchmaker requires the Pride Member role."));
+  }else if(testerIds!==null && !testerIds.has(memberId))
    return json(ephemeral("Den Matchmaker is currently limited to authorized testers."));
   if(!enabled || typeof dispatch!=="function")
    return json(ephemeral("Den Matchmaker is in development. The current Squad Finder is available."));
